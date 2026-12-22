@@ -1004,6 +1004,30 @@ def stash_result_suspicious(slots, img_width):
                for xs in by_name.values())
 
 
+def stash_retry_min_matches(stash_slots, img_width, stash_priced):
+    """Min reward matches to replace a stash-mode result, or None.
+
+    Bug report 2026-12-22 (Marek, Ritual Favours + inventory open,
+    3440x1440): Ctrl+F drew inventory pills + a fake "Stash:
+    <0.01 ex" total and NO Favours pills. The stash pass priced
+    zero stash-side items — only the inventory priced — so the
+    old sparse-retry gate (total priced <= 2) never fired because
+    inventory matches inflated the count, and a reward window
+    misclassified/fallen-back as "stash" was never retried.
+    When the stash side priced nothing, retry the reward pass on
+    the same screenshot: keep it with >=1 match when the probe
+    slots are inset (reward windows sit inset; a real stash is
+    flush-left), >=2 when a flush-left grid really was present
+    (empty/rare-gear stash tab: one scenery false-match must not
+    steal the draw). Pure — unit tested."""
+    if stash_priced:
+        return None
+    slots = list(stash_slots or [])
+    flush = [r for r in slots if r[0] <= img_width * 0.07]
+    if len(slots) >= 6 and flush:
+        return 2
+    return 1
+
 def classify_smart_scan(stash_slots, inventory_present, img_width,
                         inventory_slots=0, img_height=None):
     """'stash' or 'reward' from cheap probes on the one screenshot.
@@ -2030,12 +2054,29 @@ class Overlay:
             elif mode == "stash":
                 priced = self._stash_worker(img, stash_slots,
                                             report_empty=False)
+                stash_priced = getattr(self, "_last_stash_priced",
+                                       None)
                 print(f"[smart] mode=stash priced={priced} "
+                      f"stash_priced={stash_priced} "
                       f"stash_slots={len(stash_slots)}")
+                _retry_min = (stash_retry_min_matches(
+                    stash_slots, img.width, stash_priced)
+                    if stash_priced == 0 else None)
                 if not priced:
                     print("[smart] stash pass empty, reward fallback")
                     _discard_pending()
                     self._scan_worker(img)
+                elif _retry_min is not None:
+                    # Only the inventory priced: this "stash" may
+                    # be a reward window (Ritual 2026-12-22).
+                    print("[smart] stash side priced 0, reward "
+                          f"retry (same screenshot, keep >="
+                          f"{_retry_min})")
+                    retry = self._scan_worker(
+                        img, report_empty=False,
+                        min_matches=_retry_min)
+                    print(f"[smart] reward retry priced={retry} "
+                          f"({'kept' if retry >= _retry_min else 'discarded, stash kept'})")
                 elif (priced <= 2 and len(stash_slots) >= 12) or \
                         getattr(self, "_last_stash_suspicious", False):
                     print("[smart] stash pass sparse/suspicious, "
@@ -2055,6 +2096,18 @@ class Overlay:
                     print("[smart] reward pass empty, stash fallback")
                     _discard_pending()
                     self._stash_worker(img, stash_slots)
+                    if getattr(self, "_last_stash_priced",
+                               None) == 0:
+                        # Fallback priced no stash items either:
+                        # its "Stash: <0.01 ex" total pill masked
+                        # a missed reward window (Ritual
+                        # 2026-12-22). Draw inventory only.
+                        print("[smart] stash fallback priced 0 "
+                              "stash items, inventory-only draw")
+                        _discard_pending()
+                        self._stash_worker(img, stash_slots,
+                                           report_empty=False,
+                                           inventory_only=True)
                 elif not priced:
                     print("[smart] reward pass empty, no plausible "
                           "stash panel; not falling back")
@@ -2598,6 +2651,11 @@ class Overlay:
                 + (len(inv_result["matches"]) if inv_result else 0)
             self._last_stash_suspicious = stash_result_suspicious(
                 result.get("slots", []) if result else [], img.width)
+            # Stash-side matches only (inventory excluded): smart
+            # scan uses it to retry reward when a "stash" result
+            # priced nothing but the inventory (2026-12-22).
+            self._last_stash_priced = (len(result["matches"])
+                                       if result else 0)
             if priced < min_matches and not report_empty \
                     and not inventory_only:
                 # Sparse smart-scan retry: don't draw over the
