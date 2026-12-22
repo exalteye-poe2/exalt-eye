@@ -126,6 +126,16 @@ def test_two_panels_keep_separate_pill_columns():
     # panel box (box right edge ~1156) — no pill inside it.
     assert boss_x == 1237 + 44, boss_x
     assert boss_x > 1156, boss_x
+    # Boss slots also carry the inside-the-window bound
+    # (Pierre 2026-12-22, image-712e6d68): longest line right
+    # + 48 = the panel's estimated right edge; the draw clamps
+    # pills to it. Book slots carry no bound.
+    boss_slots = [s for s in slots if s["name"] in ESSENCES]
+    assert all(s["pill_max_right"] == 1237 + 48
+               for s in boss_slots), boss_slots
+    book_slots = [s for s in slots if s["name"] not in ESSENCES]
+    assert all("pill_max_right" not in s for s in book_slots), \
+        book_slots
 
 
 if __name__ == "__main__":
