@@ -29,6 +29,9 @@ def test_essence_centered_anchor_uncapped():
             for i in range(3)]
     slots = overlay.ctrlf_label_slots(rows, [], 1920, 1080)
     assert slots[0]["rect"][0] == 738 + 33, slots  # max right + 44*s (past the row icon, 2026-12-22)
+    # Inside-the-window bound (Pierre 2026-12-22): panel right
+    # edge estimated at max right + 48*s; draw clamps to it.
+    assert slots[0]["pill_max_right"] == 738 + 36, slots
 
 def test_consensus_dedupes_offset_twin_rows():
     def sight(name, cy, count=3):
@@ -56,6 +59,7 @@ def test_essence_monster_left_panel_clear_of_text():
     slots = overlay.ctrlf_label_slots(rows, [], 1920, 1080)
     xs = {s["rect"][0] for s in slots}
     assert len(xs) == 1 and xs.pop() == 575 + 33, slots
+    assert slots[0]["pill_max_right"] == 575 + 36, slots
 
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
