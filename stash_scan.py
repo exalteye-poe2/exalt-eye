@@ -1304,6 +1304,58 @@ def _unique_bar(footprint, cell_px=None):
     return thr, mar
 
 
+def unique_accepts(footprint, score, margin, cell_px=None):
+    """Full acceptance decision for a unique candidate.
+
+    Base rule: score AND margin over the footprint's bar
+    (_unique_bar). On top of that, score-tiered margin relief for
+    multi-cell footprints and flasks (Pierre's Favours log,
+    2026-12-22): the margin is measured against the second
+    DISTINCT unique, and large gear art is shared across many
+    similar-shaped uniques (2x3 weapons, 1x3 spears, body
+    armours), so a true item's runner-up is often a lookalike
+    scoring 0.6-0.75 and the flat 0.14 margin rejects genuine
+    items with very high absolute scores:
+
+      Bristleboar (2,3) 0.816/0.092, Visage of Ayah (2,2)
+      0.791/0.139, Death's Hand (2,3) 0.684/0.085,
+      Screamcatcher (1,4) 0.656/0.124, Belmund's Bane (1,3)
+      0.660/0.110 — all true Favours uniques, all margin-
+      rejected under 0.60/0.14.
+
+    Tiers trade margin for absolute score, calibrated to stay
+    clear of every recorded false positive:
+      score >= 0.68 -> margin >= 0.08
+      score >= 0.64 -> margin >= 0.105
+      score >= 0.57 -> margin >= 0.16  (Adonia's Ego 0.585/0.162,
+        Nightfall 0.586/0.188 — high-margin near-bar scores)
+    The recorded multi-cell false positive (rare merchant boots
+    as Nightfall, 0.559/0.132) fails every tier on BOTH gates.
+    The Mjölner 0.685/0.21 decoration match already cleared the
+    old bar and is stopped by the reward navy guard, not here.
+    1x1 gets NO tiers: essence/ring cells reach 0.59 against 1x1
+    uniques with margin <0.08, so the flat margin gate is the
+    only guard there. Flasks get NO tier either: Pierre's
+    inventory Opportunity near-miss (0.513/0.192) sits INSIDE
+    the recorded flask false-positive envelope (shield-half
+    0.57/0.17; the synthetic bar test rejects 0.52/0.22), so no
+    margin floor separates it from the false positives — the
+    0.50/0.28 flask bar stands and that flask stays a Ctrl+E
+    check. Pure."""
+    thr, mar = _unique_bar(footprint, cell_px)
+    if score >= thr and margin >= mar:
+        return True
+    if footprint in ((1, 1), (1, 2)):
+        return False
+    if score >= 0.68:
+        return margin >= 0.08
+    if score >= 0.64:
+        return margin >= 0.105
+    if score >= 0.57:
+        return margin >= 0.16
+    return False
+
+
 def match_unique(crop, names, template_meta, footprint):
     """Best unique of exactly `footprint`, or None.
 
@@ -1316,8 +1368,7 @@ def match_unique(crop, names, template_meta, footprint):
     if best is None:
         return None
     name, score, second = best
-    threshold, margin = _unique_bar(footprint)
-    if score >= threshold and score - second >= margin:
+    if unique_accepts(footprint, score, score - second):
         return name, score
     return None
 
@@ -3613,7 +3664,8 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
                       and not _ghost_dim(occupied[i][0])
                       and not _near_dup(occupied[i][1],
                                         tried_rects)]
-    if not sweeps and coarse is not None and len(searched_rects) > 8:
+    _prune_over = 8 if not sweeps else 32
+    if coarse is not None and len(searched_rects) > _prune_over:
         # Reward-window pruning (Ctrl+F live ~9s, 2026-12-19): a
         # Favours grid yields ~40 unmatched non-ghost rects per
         # geometry — snapped/unsnapped twins of the same cell,
@@ -3626,6 +3678,15 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
         # empty/gear cells fill the 0.2-0.45 range). Pruned rects
         # are NOT added to tried_rects, so a later geometry at a
         # different scale can still search them.
+        # Stash mode (sweeps) prunes only on blowup (>32 searched:
+        # a reward window misread as a tab + scenery slots made
+        # the doomed first pass cost ~19s of Pierre's 22.8s smart
+        # scan, 2026-12-22 — refine alone measured 2.3s of a
+        # 3.6s VM profile over 71 bogus slots, the rest scaled
+        # with rect count). Normal tabs stay under the cap and
+        # are untouched; kept rects are the top-32 by coarse
+        # score, so plausible stackables keep their refine
+        # rescue (documented rescues score >=0.7 coarse).
         try:
             _np = _require_numpy()
             _single = single_allowed if single_allowed is not None \
@@ -3649,7 +3710,7 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
                         timing.get("searched_before", 0) + len(searched_rects)
                     timing["searched_after"] = \
                         timing.get("searched_after", 0) + len(_kept)
-                searched_rects = _kept[:20]
+                searched_rects = _kept[:20 if not sweeps else 32]
         except Exception:  # noqa: BLE001 - pruning must never break scan
             pass
     searched = {id(r) for r in searched_rects}
@@ -3930,10 +3991,13 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
                     _navy_ok = (not reward
                                 or (_slot_bg_fraction(img, rect_u) >= 0.20
                                     and rect_u[1] >= img.height * 0.10))
-                    # Per-footprint bar (see _unique_bar): multi
-                    # 0.60/0.14, flasks 0.50/0.28.
-                    if _navy_ok and best_u[1] >= threshold and \
-                            best_u[1] - best_u[2] >= margin:
+                    # Per-footprint acceptance (see
+                    # unique_accepts): base bar multi 0.60/0.14,
+                    # flasks 0.50/0.28, plus score-tiered margin
+                    # relief for lookalike-shared large art.
+                    if _navy_ok and unique_accepts(
+                            fp, best_u[1], best_u[1] - best_u[2],
+                            _cell):
                         i, inside = raw[k][0], raw[k][1]
                         candidates.append((best_u[1], i, inside, rect_u,
                                            crop, (best_u[0], best_u[1])))
@@ -4362,7 +4426,7 @@ def _drop_header_icons(matched, img_height):
 def scan_reward_window(img, names, matrix, price_lookup,
                        coarse=None, progress=None,
                        template_meta=None, cancel_event=None,
-                       time_budget: float = 1.4) -> dict:
+                       time_budget: float = 4.0) -> dict:
     """Icon-match any mechanic reward window.
 
     Same pipeline as the stash scan (navy slot detection, template
@@ -4422,7 +4486,16 @@ def scan_reward_window(img, names, matrix, price_lookup,
             print(f"[timing] reward slot-cap stop after {gi} "
                   f"geometries ({_elapsed:.2f}s)")
             break
-        if gi >= 1 and _elapsed > time_budget:
+        # Time budget (raised 1.4 -> 4.0, 2026-12-22): at 1440p
+        # ONE Favours geometry costs ~2.2s, so the old budget
+        # stopped every sparse-Favours scan after a single
+        # geometry and later geometries (which carry the large-
+        # footprint fallbacks) never ran. The budget now only
+        # stops the scan once something matched; a fully empty
+        # scan keeps hunting until 2x budget, bounded by the
+        # early-stop / huge-slot rules above.
+        if gi >= 1 and _elapsed > time_budget and \
+                (len(matched) >= 1 or _elapsed > 2 * time_budget):
             print(f"[timing] reward time-budget stop after {gi} "
                   f"geometries ({_elapsed:.2f}s > {time_budget}s)")
             break
