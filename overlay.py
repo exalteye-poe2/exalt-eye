@@ -1079,6 +1079,47 @@ def stash_retry_min_matches(stash_slots, img_width, stash_priced):
         return 2
     return 1
 
+def merge_retry_label_results(first, retry, img_width):
+    """Merge a winning smart-scan retry with the first pass.
+
+    first/retry are _show_scan_results argument tuples (specs,
+    unrecognized, totals, panel_title, panel_body). The retry
+    REPLACES the first pass's stash/reward labels — that is the
+    point of the retry — but it must never drop the first pass's
+    INVENTORY labels (Pierre 2026-12-22: the stash pass drew 22
+    labels incl. 19 inventory items, the reward retry then drew
+    only its 5 Favours pills and the inventory grid lost every
+    pill, because the retry's own inventory scan came back
+    empty and the flush showed only the last pending result).
+
+    Inventory specs are the ones anchored in the fixed inventory
+    region (right panel; INVENTORY_REGION starts at 0.72w, so
+    0.70w is a safe floor — stash and reward windows never reach
+    it). A first-pass inventory spec is carried over unless the
+    retry already drew a spec at nearly the same anchor (its
+    own inventory scan worked — no double pills). Totals: the
+    retry's, plus the first pass's "Inventory:" pill when the
+    retry has none. Unrecognized rects: the retry's, plus
+    first-pass rects inside the inventory region. Panel
+    title/body: the retry's. Pure — unit tested."""
+    f_specs, f_unrec, f_totals, _f_title, _f_body = first
+    r_specs, r_unrec, r_totals, r_title, r_body = retry
+    inv_x = img_width * 0.70
+    specs = list(r_specs)
+    for s in f_specs:
+        if s[0] >= inv_x and not any(
+                abs(s[0] - r[0]) <= 16 and abs(s[1] - r[1]) <= 16
+                for r in specs):
+            specs.append(s)
+    unrec = list(r_unrec) + [r for r in f_unrec
+                             if r[0] >= inv_x and r not in r_unrec]
+    totals = list(r_totals)
+    if not any(t[2].startswith("Inventory:") for t in totals):
+        totals += [t for t in f_totals
+                   if t[2].startswith("Inventory:")]
+    return (specs, unrec, totals, r_title, r_body)
+
+
 def classify_smart_scan(stash_slots, inventory_present, img_width,
                         inventory_slots=0, img_height=None):
     """'stash' or 'reward' from cheap probes on the one screenshot.
@@ -2084,7 +2125,16 @@ class Overlay:
                 self._pending_scan_results = []
                 self._defer_scan_results = False
                 if pending:
-                    self._show_scan_results(*pending[-1])
+                    # The last result wins, but earlier passes'
+                    # inventory labels survive the replacement
+                    # (merge_retry_label_results, Pierre
+                    # 2026-12-22: reward retry dropped every
+                    # inventory pill the stash pass had drawn).
+                    final = pending[-1]
+                    for earlier in pending[:-1]:
+                        final = merge_retry_label_results(
+                            earlier, final, img.width)
+                    self._show_scan_results(*final)
             def _discard_pending():
                 self._pending_scan_results = []
             # Workers return priced-match counts. Empty first pass

@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Ritual Favours uniques that scored high but lost on margin to a lookalike unique (Bristleboar, Visage of Ayah, Death's Hand, Screamcatcher, Belmund's Bane, Adonia's Ego, Nightfall) are now priced: multi-cell unique acceptance is score-tiered, with every recorded false positive (rare-base lookalikes, shield-half flask) still rejected
+- Reward retry no longer wipes inventory labels: when the reward pass replaces a bogus stash result, the first pass's inventory pills and Inventory total pill are merged into the final draw
+- Faster Ctrl+F on reward windows misread as stash: reward geometry budget raised (1.4s -> 4.0s, all geometries get tried on sparse Favours) and the stash pass caps its refine/gem searches when scenery slots blow up the slot count
 - Sparse Ritual Favours fixed: a "stash" result that priced only inside the inset reward-window zone (even a single large unique, with the inventory masking every count check) now retries the reward pass instead of drawing a fake Stash total in the world
 - Essence monster panel: price pills now sit past the essence icon at the end of each row instead of covering it
 - Centered Essence monster panel fixed on ultrawide: Ctrl+F now prices the boss panel's printed essences (printed-zone gates widened from 0.25w to 0.45w, new centered OCR crop variants), and book + boss panels open together keep separate pill columns (no pills inside the boss panel)
