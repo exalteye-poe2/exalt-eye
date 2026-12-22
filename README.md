@@ -15,16 +15,20 @@ One always-on-top borderless window over the game (Windowed Fullscreen).
 
 1. Install **Python 3.11+** from python.org — tick *"Add python.exe to PATH"*.
 2. Unzip this folder anywhere, e.g. `C:\exalt-eye`.
-3. Open a terminal in the folder and run:
-   ```
-   pip install -r requirements.txt
-   ```
-   (Dependencies: `keyboard` for global hotkeys, `Pillow` for screenshots, `numpy` for stash icon matching, and the `winrt-windows-*` packages for Windows' built-in OCR —
-   no Tesseract install needed, and they work on current Python versions
-   (the old `winsdk` package stopped at Python 3.12). UI/HTTP/JSON are
-   stdlib. Already installed an older version? Re-run this command to get
-   the new scan dependencies.)
-4. Double-click **`run.bat`** (or `python overlay.py`).
+3. Double-click **`run.bat`**. The first launch installs the
+   dependencies for you — you'll see *"First launch: installing what's
+   needed, this can take a minute..."* — and then starts the overlay.
+   Later launches go straight in. **Keep the console window open:**
+   closing it closes Exalt Eye. No terminal needed, ever.
+
+   (What it installs: `keyboard` for global hotkeys, `Pillow` for
+   screenshots, `numpy` for stash icon matching, and the
+   `winrt-windows-*` packages for Windows' built-in OCR — no Tesseract
+   install needed, and they work on current Python versions (the old
+   `winsdk` package stopped at Python 3.12). UI/HTTP/JSON are stdlib.
+   Prefer manual? Run `pip install -r requirements.txt` once in the
+   folder, then `python overlay.py` — `run.bat` notices the
+   dependencies are already there and skips the install.)
 
 ## Use
 
@@ -305,10 +309,11 @@ tools, which is exactly why the scan is one-shot and user-triggered.
   window and scan again; gear-only rewards get no labels (Ctrl+E
   those). If labels miss on a specific mechanic, send a screenshot
   of that window for recalibration. Also confirm Borderless mode.
-- **"Screen scan unavailable / No OCR engine":** re-run
-  `pip install -r requirements.txt` (installs Pillow + the winrt OCR
-  packages), restart
-  the overlay. If Windows OCR itself is missing, add the English language
+- **"Screen scan unavailable / No OCR engine":** close the overlay
+  and double-click `run.bat` again — it notices the missing pieces
+  (Pillow + the winrt OCR packages) and reinstalls them by itself.
+  (Manual route: re-run `pip install -r requirements.txt`, then
+  restart the overlay.) If Windows OCR itself is missing, add the English language
   pack in Windows Settings > Time & language > Language & region.
 - **Panel opens on wrong monitor / off-screen:** drag it once; it opens near
   the mouse cursor, clamped to the screen.
