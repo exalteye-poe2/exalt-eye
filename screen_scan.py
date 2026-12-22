@@ -31,6 +31,15 @@ from difflib import SequenceMatcher
 
 # Cap for the upscaled left-panel retry crop (keeps Tesseract fast).
 OCR_MAX_SIDE = 2400
+
+# Printed reward panels live in the left ~45% of the screen: the
+# Runeshape book (row text starts <0.25w) AND the centered Essence
+# monster panel (boss panel text at 0.29-0.41w on 3440x1440,
+# Pierre 2026-12-22 image-f543bd03: Ctrl+F found nothing because
+# every printed gate below assumed x<0.25w and discarded the
+# centered panel's rows). Quest/objective text sits at >=0.80w
+# and stays excluded, which is what the old 0.25w gate protected.
+PRINTED_ZONE_MAX_X = 0.45
 TILE_OVERLAP = 128
 OCR_TIMEOUT_SECONDS = 15
 
@@ -381,12 +390,15 @@ def consensus_printed_matches(variant_matches, img_width=None):
     for vi, matches in enumerate(variant_matches or []):
         for m in matches or []:
             if m.get("rect"):
-                # Printed panel is LEFT only (x<0.25w): full-screen
-                # merge brought quest text "Strange Reflection"
-                # in as Raven's Reflection, clustering with and
-                # outvoting the Greater/Lesser Jeweller row at
-                # the same y (2026-12-20). Outside rows never vote.
-                if img_width and m["rect"][0] >= img_width * 0.25:
+                # Printed panels are left/center only (book
+                # <0.25w, centered Essence panel to 0.45w): full-
+                # screen merge brought quest text "Strange
+                # Reflection" in as Raven's Reflection, clustering
+                # with and outvoting the Greater/Lesser Jeweller
+                # row at the same y (2026-12-20). Rows starting at
+                # >=0.45w (quest tracker zone) never vote.
+                if img_width and m["rect"][0] \
+                        >= img_width * PRINTED_ZONE_MAX_X:
                     continue
                 flat.append((vi, m))
     if not flat:
@@ -472,11 +484,14 @@ def consensus_printed_matches(variant_matches, img_width=None):
 
 
 def left_panel_matches(matches, img_width):
-    """Printed matches starting in the left panel (x<0.25w) only."""
+    """Printed matches inside the printed zone (x<0.45w): the left
+    book panel plus the centered Essence monster panel. Quest-side
+    text (>=0.45w) is dropped, same as the consensus vote gate."""
     if not img_width:
         return list(matches or [])
     return [m for m in matches or []
-            if m.get("rect") and m["rect"][0] < img_width * 0.25]
+            if m.get("rect")
+            and m["rect"][0] < img_width * PRINTED_ZONE_MAX_X]
 
 
 def missing_printed_row_centers(matches):
@@ -715,11 +730,44 @@ def left_panel_retry_image(img, variant="threshold"):
     priced all 3 rows). Crop width is height-capped (0.62h):
     the panel ends ~0.56h, and the old 0.32w crop on ultrawide
     included ~300px of fire scenery whose bright pixels skew
-    the Otsu threshold frame to frame."""
+    the Otsu threshold frame to frame. Ultrawide exception
+    (2026-12-22, image-f543bd03): the centered Essence monster
+    panel's text sits at 0.29-0.41w, which is 0.70-0.97h — the
+    panel's text sits at 0.29-0.41w, which is 0.70-0.97h — the
+    0.62h cap (0.26w at 3440x1440) cropped it out entirely, so
+    no retry variant ever saw the panel and Ctrl+F priced
+    nothing. It has its own "centered"/"centeredgray" variants
+    below rather than widening this crop: past the book, dark
+    scenery becomes the majority and the threshold polarity
+    flips, inverting the parchment (2026-12-22)."""
     w, h = img.size
-    x1 = max(1, min(int(w * RETRY_LEFT_FRACTION), int(h * 0.62)))
     y0 = int(h * RETRY_TOP_FRACTION)
     y1 = max(y0 + 1, int(h * RETRY_BOTTOM_FRACTION))
+    if variant in ("centered", "centeredgray"):
+        # Centered Essence monster panel (Pierre 2026-12-22,
+        # image-f543bd03): boss panel text at 0.23-0.41w sits
+        # right of the book crop on ultrawide, so no variant
+        # ever saw it and Ctrl+F priced nothing. Own crop
+        # (0.20-0.46w): the panel is dark with light text, the
+        # opposite polarity of the parchment book, so it must
+        # not share the book crop's threshold.
+        cx0 = int(w * 0.20)
+        cx1 = min(w, int(w * 0.46))
+        craw = img.crop((cx0, y0, cx1, y1))
+        if variant == "centeredgray":
+            from PIL import ImageOps
+            crop = ImageOps.autocontrast(craw.convert("L"))
+            scale = min(2.0, OCR_MAX_SIDE
+                        / max(crop.width, crop.height))
+            if scale > 1.01:
+                crop = crop.resize((round(crop.width * scale),
+                                    round(crop.height * scale)))
+            else:
+                scale = 1.0
+            return crop, cx0, y0, scale
+        crop, scale = _enhance_ocr_crop(craw)
+        return crop, cx0, y0, scale
+    x1 = max(1, min(int(w * RETRY_LEFT_FRACTION), int(h * 0.62)))
     raw = img.crop((0, y0, x1, y1))
     if variant in ("text", "textthresh"):
         # Text-only crop: skip the rune-icon column (~0.23h) whose
@@ -791,7 +839,8 @@ def ocr_missing_printed_rows(img, matches, name_index, ocr_fn=None):
     words for one row in every crop variant (Lesser/Greater
     Jeweller, images 8eee1833/99c1) while neighbours read clean;
     a tight band crop at 3x is a different OCR problem and
-    reads it. Bounded: <=4 bands, left panel x<0.25w only."""
+    reads it. Bounded: <=4 bands, printed zone x<0.45w only
+    (book + centered Essence panel, 2026-12-22)."""
     centers = missing_printed_row_centers(matches)
     if not centers:
         return []
@@ -802,7 +851,8 @@ def ocr_missing_printed_rows(img, matches, name_index, ocr_fn=None):
     gaps = [b - a for a, b in zip(rows, rows[1:]) if b - a > 12]
     pitch = min(gaps) if gaps else (pitch or 54)
     w, h = img.size
-    x0 = int(w * 0.05); x1 = int(w * (0.32 if w / h < 2.2 else 0.25))
+    x0 = int(w * 0.05)
+    x1 = int(w * (0.32 if w / h < 2.2 else PRINTED_ZONE_MAX_X))
     found = []
     for cy in centers:
         y0 = max(0, int(cy - pitch * 0.55))

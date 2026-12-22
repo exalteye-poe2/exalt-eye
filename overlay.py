@@ -743,7 +743,12 @@ def _printed_anchor(cluster_rights, s, img_width, img_height, names=()):
     # pills left over the text ends (video b398537 2026-12-21).
     # Anchor right of the longest row instead, no cap.
     if names and sum("Essence of" in n for n in names) * 2 >= len(names):
-        return rights[-1] + 16 * s
+        # Past the essence ICON at the right end of each row:
+        # the icon starts ~4*s after the longest row's text and
+        # spans ~28*s — anchoring at +16*s put the pill ON it
+        # (Pierre 2026-12-22 image-ad43beed: "pill hiding item
+        # picture"). +44*s = icon + a small gap.
+        return rights[-1] + 44 * s
     median = rights[len(rights) // 2]
     anchor = median + 28 * s
     if img_height and img_width / img_height < 2.2 \
@@ -766,9 +771,11 @@ def ctrlf_label_slots(matches, icon_slots, img_width, img_height=None):
     OCR pills in one printed list share ONE x column: anchor =
     max text-right + 36, capped inside panel (Pierre 2026-12-20,
     image-fe6652d4: Chaos pill right edge ~812 vs Exalted ~874
-    because each anchored off its own OCR line end). Rows whose
-    text-rights differ by >160px are separate lists/panels and
-    keep separate columns. Pure — tested."""
+    because each anchored off its own OCR line end). Rows are
+    separate lists/panels when their text-right jumps >160px
+    AND their text spans do not overlap (book + centered
+    Essence panel together, 2026-12-22); each panel keeps its
+    own column. Pure — tested."""
     limit = img_width * 0.72
     if img_height and img_width / img_height < 2.2:
         # 16:9: inventory panel starts ~w-867s (0.65w at 1080p),
@@ -807,7 +814,21 @@ def ctrlf_label_slots(matches, icon_slots, img_width, img_height=None):
     cluster, cluster_max = [], None
     for m in sorted(printed, key=lambda m: m["rect"][0] + m["rect"][2]):
         right = m["rect"][0] + m["rect"][2]
-        if cluster and right - cluster_max > 160 * s:
+        # Separate printed panels (Runeshape book + centered
+        # Essence monster panel open at once, Pierre 2026-12-22
+        # image-8435406c): a new cluster starts only when the
+        # text-right jumps AND the row's text span does not
+        # overlap the cluster's span. Right-only clustering
+        # merged the Essence rows into the book's column —
+        # pills at the book's right edge and the star pill
+        # inside the boss panel — because centered text has
+        # ragged rights (spread >160px across its own rows)
+        # and a crop-truncated sighting can pull one panel's
+        # right close to the other's. Rows of one panel always
+        # overlap each other's span; two side-by-side panels
+        # never do.
+        if cluster and right - cluster_max > 160 * s \
+                and m["rect"][0] >= cluster_max:
             for c in cluster:
                 anchors[id(c)] = _printed_anchor(
                     [m2["rect"][0] + m2["rect"][2] for m2 in cluster],
@@ -911,6 +932,36 @@ def stash_result_suspicious(slots, img_width):
     return any(len(xs) > 1 and min(xs) < img_width * 0.03
                and max(xs) - min(xs) > img_width * 0.08
                for xs in by_name.values())
+
+
+def stash_result_inset_column(slots, img_width):
+    """True if a "stash" result priced items ONLY in the inset
+    zone (x>=0.19w — where a reward window's grid sits), with
+    at most 1 stray in the flush-left strip (x<0.10w, world
+    false positives live there) and NONE in the middle band
+    (0.10-0.19w — the stash panel's own middle columns): the
+    "stash tab" is really a sparse reward window (Ritual
+    Favours, Pierre 2026-12-22 image-f3960985: 5 priced in one
+    column; image-f602dcec: ONE priced large unique, inventory
+    priced ~30 so every count-based retry trigger was masked,
+    and a fake "Stash: 0.72 ex" total drew in the world).
+    A real tab prices across the middle band too. The reward
+    retry only replaces the stash result when it prices >=3,
+    so a false trigger costs one pass, never the tab. Pure."""
+    priced = [s for s in slots or []
+              if s.get("rect") and s.get("unit_value") is not None]
+    if not priced or len(priced) > 8:
+        return False
+    inset = sum(1 for s in priced
+                if s["rect"][0] >= img_width * 0.19)
+    if inset < 1:
+        return False
+    flush = sum(1 for s in priced
+                if s["rect"][0] < img_width * 0.10)
+    middle = sum(1 for s in priced
+                 if img_width * 0.10 <= s["rect"][0]
+                 < img_width * 0.19)
+    return flush <= 1 and middle == 0
 
 
 def stash_retry_min_matches(stash_slots, img_width, stash_priced):
@@ -1916,6 +1967,19 @@ class Overlay:
                         min_matches=_retry_min)
                     print(f"[smart] reward retry priced={retry} "
                           f"({'kept' if retry >= _retry_min else 'discarded, stash kept'})")
+                elif getattr(self, "_last_stash_inset_column",
+                             False):
+                    # Stash pass priced one inset column: sparse
+                    # reward window misread as a tab (Favours
+                    # 2026-12-22). Reward retry replaces it only
+                    # if it prices >=3.
+                    print("[smart] stash pass priced an inset "
+                          "single column, reward retry (same "
+                          "screenshot)")
+                    retry = self._scan_worker(img, report_empty=False,
+                                              min_matches=3)
+                    print(f"[smart] reward retry priced={retry} "
+                          f"({'kept' if retry >= 3 else 'discarded, stash kept'})")
                 elif (priced <= 2 and len(stash_slots) >= 12) or \
                         getattr(self, "_last_stash_suspicious", False):
                     print("[smart] stash pass sparse/suspicious, "
@@ -1992,10 +2056,11 @@ class Overlay:
         def _variant(variant):
             lines = ocr_left_panel_retry_lines(img, variant=variant)
             return match_lines(lines, self._name_index[1])
-        with ThreadPoolExecutor(max_workers=5) as pool:
+        with ThreadPoolExecutor(max_workers=7) as pool:
             futs = {pool.submit(_variant, v): v
                     for v in ("threshold", "gray", "raw",
-                              "text", "textthresh")}
+                              "text", "textthresh",
+                              "centered", "centeredgray")}
             for fut, variant in futs.items():
                 try:
                     variant_lists.append(fut.result())
@@ -2108,10 +2173,11 @@ class Overlay:
                                     img, variant=variant),
                                 self._name_index[1])
                         _variant_lists = [ocr_state["matches"]]
-                        with ThreadPoolExecutor(max_workers=5) as _p:
+                        with ThreadPoolExecutor(max_workers=7) as _p:
                             _futs = {_p.submit(_rv, v): v for v in
                                      ("threshold", "gray", "raw",
-                                      "text", "textthresh")}
+                                      "text", "textthresh",
+                                      "centered", "centeredgray")}
                             for _fut, _variant in _futs.items():
                                 try:
                                     _variant_lists.append(
@@ -2498,6 +2564,10 @@ class Overlay:
             # priced nothing but the inventory (2026-12-22).
             self._last_stash_priced = (len(result["matches"])
                                        if result else 0)
+            self._last_stash_inset_column = \
+                stash_result_inset_column(
+                    result.get("slots", []) if result else [],
+                    img.width)
             if priced < min_matches and not report_empty \
                     and not inventory_only:
                 # Sparse smart-scan retry: don't draw over the
