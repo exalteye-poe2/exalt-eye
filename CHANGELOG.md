@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- No-terminal install: run.bat (Windows) and run.sh (Linux) now install the Python dependencies by themselves on first launch — install is just: Python with "Add python.exe to PATH" ticked, unzip, double-click run.bat (Linux: system packages, then ./run.sh). If Python is missing from PATH, run.bat now explains it in plain words and waits instead of flashing closed; if the install fails, both launchers stop with a simple message instead of a traceback
 - Essence boss panel: price pills are now clamped fully INSIDE the panel window (they straddled its right edge); the anchor past the row icon is unchanged and only pills that would cross the panel's right edge shift left
 - Ritual Favours: the last two margin-blocked uniques (The Searing Touch, Sandstorm Visage) are now priced when two independent passes on the same screenshot (stash + reward, or two reward geometries) near-miss the same unique at the same spot — no score/margin rule can separate Sandstorm Visage (0.567/0.083) from a recorded false positive (0.559/0.132), so single-pass bars are unchanged and the false positive stays rejected
 - Faster Ctrl+F on Favours + inventory scenes: unique-pass trial candidates capped in stash mode too, scenery (non-navy) union rects pruned in all modes, duplicate-pitch geometry skipped or reduced to a corroboration pass when the first geometry already read the window

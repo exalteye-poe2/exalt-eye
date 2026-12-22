@@ -20,7 +20,7 @@ panels draw over the game in Borderless / Windowed Fullscreen.
 | OS | File | Notes |
 |---|---|---|
 | **Windows** | `exalt-eye-windows-v0.1-alpha.zip` | The original build. Windows OCR, `run.bat`. |
-| **Linux** | `exalt-eye-linux-v0.1-alpha.zip` | **This build.** Tesseract OCR, `./install.sh` + `./run.sh`. X11 session recommended (see below). |
+| **Linux** | `exalt-eye-linux-v0.1-alpha.zip` | **This build.** Tesseract OCR, just `./run.sh` (first launch installs everything). X11 session recommended (see below). |
 
 The two zips are different builds — do not mix files between them.
 Website: https://exalteye-poe2.github.io/exalt-eye/ ·
@@ -78,16 +78,18 @@ fullscreen hides every overlay, on every OS).
    ```
 
 2. Unzip `exalt-eye-linux-v0.1-alpha.zip` anywhere, e.g. `~/exalt-eye`.
-3. In that folder:
+3. In that folder, just start it:
 
    ```bash
-   ./install.sh   # creates .venv, installs pip dependencies
-   ./run.sh       # starts the overlay (console stays open for logs)
+   ./run.sh       # first launch installs everything, then starts the overlay
    ```
 
-   (`install.sh` checks for Tkinter/Tesseract and prints the distro
-   command if missing; it never runs sudo itself. Prefer manual?
-   `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`,
+   On the first launch, `run.sh` runs the same setup as `install.sh`
+   (creates `.venv`, installs the pip dependencies) and then starts
+   the overlay; later launches go straight in. (`install.sh` checks
+   for Tkinter/Tesseract and prints the distro command if missing; it
+   never runs sudo itself — and you can still run it yourself any
+   time. Prefer manual? `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`,
    then `.venv/bin/python overlay.py`.)
 
 4. Start PoE2 (Heroic/Steam/…), set **Borderless / Windowed
@@ -96,7 +98,8 @@ fullscreen hides every overlay, on every OS).
 First stash scan downloads the poe.ninja icon database into
 `icons/` (one-time, refreshed weekly). Updating later: unzip the
 new Linux zip over the folder, keep your `config.json` and
-`icons/`, re-run `./install.sh`, restart `./run.sh`.
+`icons/`, restart `./run.sh` — it re-installs by itself if the
+dependencies changed.
 
 ## Use
 
