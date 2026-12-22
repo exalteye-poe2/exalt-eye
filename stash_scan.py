@@ -1373,6 +1373,80 @@ def match_unique(crop, names, template_meta, footprint):
     return None
 
 
+def near_miss_agreement(records_a, records_b):
+    """Near-miss records two INDEPENDENT passes agree on.
+
+    Pierre's Favours log (2026-12-22, round-2 build): The
+    Searing Touch (1,4) 0.621/0.122 and Sandstorm Visage (2,2)
+    0.567/0.083 stayed unlabeled — under every tier, because no
+    (score, margin) rule separates Sandstorm from the recorded
+    rare-boots->Nightfall false positive (2,4) 0.559/0.132:
+    its score is only 0.008 higher and its margin is WORSE.
+    The separator that exists is agreement: the same name, at
+    the same rect (centres within half the smaller rect's
+    height), produced by two independent scans of the same
+    screenshot (stash pass vs reward pass, or two reward
+    geometries — different grids, different alignment trials).
+    A scenery/base-art false positive would have to repeat at
+    the same rect in both. Promotion bar on top of agreement:
+    best score >= 0.56 (Nightfall FP 0.559 fails on score
+    alone, before agreement is even consulted), best margin
+    >= 0.08, corroborating record >= 0.50/0.06 (the recording
+    floors). Returns the best record per (name, rect cluster).
+    Pure."""
+    out = []
+    for a in records_a or []:
+        for b in records_b or []:
+            if a["name"] != b["name"]:
+                continue
+            ra, rb = a["rect"], b["rect"]
+            cax, cay = ra[0] + ra[2] / 2, ra[1] + ra[3] / 2
+            cbx, cby = rb[0] + rb[2] / 2, rb[1] + rb[3] / 2
+            tol = 0.5 * min(ra[3], rb[3])
+            if abs(cax - cbx) > tol or abs(cay - cby) > tol:
+                continue
+            best, other = (a, b) if a["score"] >= b["score"] \
+                else (b, a)
+            if best["score"] < 0.56 or best["margin"] < 0.08 \
+                    or other["score"] < 0.50 or other["margin"] < 0.06:
+                continue
+            if any(o["name"] == best["name"]
+                   and abs(o["rect"][0] - best["rect"][0]) <= tol
+                   and abs(o["rect"][1] - best["rect"][1]) <= tol
+                   for o in out):
+                continue
+            out.append(best)
+    return out
+
+
+def agreed_near_miss_slots(records_a, records_b, img,
+                           price_lookup):
+    """Slot dicts for agreed near-misses, navy-guarded on img.
+
+    Same reward navy guard as the acceptance loop (true items
+    sit on navy grid cells; the Mjölner decoration FP sat at
+    navy 0.18 under a header band). Slots overlapping nothing —
+    the caller dedupes against already-matched slots. Pure-ish
+    (reads img pixels only)."""
+    slots = []
+    for rec in near_miss_agreement(records_a, records_b):
+        rect = rec["rect"]
+        if rect[1] < img.height * 0.10:
+            continue
+        if _slot_bg_fraction(img, rect) < 0.20:
+            continue
+        unit = price_lookup(rec["name"])
+        slots.append({"rect": rect, "name": rec["name"],
+                      "count": 1, "unit_value": unit,
+                      "total": unit if unit is not None else 0.0,
+                      "score": rec["score"], "inferred": False,
+                      "unique": True})
+        print(f"[stash] unique {rec['name']} at {rect} "
+              f"score {rec['score']:.3f} (near-miss agreement "
+              f"of two passes)")
+    return slots
+
+
 # --------------------------------------------------------------------------
 # Uncut gems (dedicated matcher)
 #
@@ -3803,6 +3877,11 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
     consumed: set[int] = set()
     unique_hit_idx: set[int] = set()
     unique_tried_rects: list = []
+    # Multi-cell near-misses (navy-guarded, score >= 0.50,
+    # margin >= 0.06) for cross-pass/cross-geometry agreement
+    # promotion (see near_miss_agreement). Appended from the
+    # parallel footprint workers; list append is GIL-atomic.
+    near_miss_records: list = []
     if img is not None and template_meta and any(h is None for h in hits):
         scale = img.size[1] / _REF_H
         by_footprint: dict[tuple[int, int], list[int]] = {}
@@ -3870,8 +3949,18 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
                                .startswith("Unique")
                                for j in inside):
                             continue
-                    if reward and (_near_dup((x, y, uw, uh), tried_rects)
-                                   or _slot_bg_fraction(img, (x, y, uw, uh)) < 0.18):
+                    if reward and _near_dup((x, y, uw, uh),
+                                            tried_rects):
+                        continue
+                    # Navy-background gate in ALL modes (was
+                    # reward-only): a union rect with <18% navy
+                    # grid background is scenery/decoration, not
+                    # a grid item. On the Favours scene misread
+                    # as a stash tab, fire/minimap rects made up
+                    # most of the ~190-per-footprint candidates
+                    # whose batched initials dominate the unique
+                    # pass (25.4s smart scan, 2026-12-22).
+                    if _slot_bg_fraction(img, (x, y, uw, uh)) < 0.18:
                         continue
                     raw.append((i, inside, (x, y, uw, uh),
                                 img.crop((x, y, x + uw, y + uh)),
@@ -3884,7 +3973,7 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
                 fp, ks = _item
                 initials = _unique_best_batch24(
                     [raw[k][3] for k in ks], names, template_meta, fp)
-                if not sweeps and len(ks) > 12:
+                if len(ks) > 12:
                     # Dedupe near-identical union rects (snapped/
                     # unsnapped twins) keeping the BEST-initial
                     # twin, not the first: first-kept dedupe can
@@ -3922,7 +4011,12 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
                 # outset crop variant is needed too. Other
                 # footprints keep the tight search (speed +
                 # overfit guard).
-                if reward and len(ks) > 64:
+                if len(ks) > 64:
+                    # Cap by initial score, ALL modes (was
+                    # reward-only): a Favours scene misread as a
+                    # stash tab fed ~190 candidates per footprint
+                    # into the trial search and the smart scan
+                    # took 25.4s on Pierre's PC (2026-12-22).
                     # Cap 24 crowded true 2x2 uniques (Bones of
                     # Ullr/Lochtonial, Ritual 1080p) out by
                     # misaligned-initial score; batched trials
@@ -3934,7 +4028,15 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
                 best_by_k = _unique_trial_search(
                     img, raw, ks, initials, gate, fp,
                     pitch_x, pitch_y, names, template_meta,
-                    max_live=16 if reward else None)
+                    # Stash mode capped too (was None = every
+                    # live candidate alignment-searched; the
+                    # 25.4s scan's unique pass measured 3.0s of
+                    # a 6.2s VM profile vs 1.3s capped in reward
+                    # mode on the same screenshot). Same cap as
+                    # reward (16): true uniques' initials rank
+                    # top-16 per footprint there, verified on
+                    # Pierre's screenshots.
+                    max_live=16)
                 if fp == (1, 2) and best_by_k:
                     # Fine stage: flask score has a 1px cliff
                     # (Pierre's Blood of the Warrior: 0.538 at
@@ -4001,6 +4103,32 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
                         i, inside = raw[k][0], raw[k][1]
                         candidates.append((best_u[1], i, inside, rect_u,
                                            crop, (best_u[0], best_u[1])))
+                    elif fp not in ((1, 1), (1, 2)) and _navy_ok \
+                            and best_u[1] >= 0.50 \
+                            and best_u[1] - best_u[2] >= 0.06:
+                        # Recorded for cross-pass/geometry
+                        # agreement promotion (near_miss_
+                        # agreement): a single pass's margin
+                        # can't separate Searing Touch
+                        # 0.621/0.122 + Sandstorm Visage
+                        # 0.567/0.083 (true, Pierre 2026-12-22)
+                        # from the rare-boots Nightfall FP
+                        # 0.559/0.132 — agreement of two
+                        # independent passes at the same rect,
+                        # plus the score floor, is the separator.
+                        near_miss_records.append({
+                            "name": best_u[0], "footprint": fp,
+                            "score": best_u[1],
+                            "margin": best_u[1] - best_u[2],
+                            "rect": rect_u})
+                        if reward and best_u[1] >= 0.55 \
+                                and best_u[1] - best_u[2] >= 0.08:
+                            print(f"[stash] unique near-miss: "
+                                  f"{best_u[0]} fp={fp} score "
+                                  f"{best_u[1]:.3f} margin "
+                                  f"{best_u[1] - best_u[2]:.3f} at "
+                                  f"{rect_u} (bar "
+                                  f"{threshold}/{margin})")
                     elif (fp == (1, 2) and best_u[1] >= 0.45) or \
                             (reward and best_u[1] >= 0.55
                              and best_u[1] - best_u[2] >= 0.08):
@@ -4360,6 +4488,7 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
     matches = sorted(found.values(), key=lambda m: -m["total"])
     return {"matches": matches, "unmatched_cells": unmatched,
             "occupied_cells": occupied_count,
+            "near_misses": near_miss_records,
             "slots": slot_results,
             "unrecognized_rects": [r for j, ((_c, r), h)
                                    in enumerate(zip(occupied, hits))
@@ -4445,6 +4574,7 @@ def scan_reward_window(img, names, matrix, price_lookup,
              "slots": [], "unrecognized_rects": [], "total_value": 0.0}
     matched, occupied_rects = [], []
     tried_rects: list = []
+    _geo_records: list = []  # near-misses per geometry (agreement)
     _scan_t0 = time.monotonic()
     _no_new_streak = 0
     _huge_slots = False  # >220 slots = false-slot explosion, no window
@@ -4499,6 +4629,19 @@ def scan_reward_window(img, names, matrix, price_lookup,
             print(f"[timing] reward time-budget stop after {gi} "
                   f"geometries ({_elapsed:.2f}s > {time_budget}s)")
             break
+        # Geometry 1 is the near-duplicate Favours pitch (74 vs
+        # 72): when geometry 0 already read the window well
+        # (>=5 matched), a full second pass cost ~2.3s on the VM
+        # profile for +1 marginal item. With near-misses pending
+        # it still runs — but only over their neighbourhood, as
+        # the corroboration pass for near-miss agreement. With
+        # none, the window is recognized and we stop (fallback
+        # geometries are for windows geometry 0 cannot read).
+        if gi == 1 and len(matched) >= 5 and not _geo_records[0]:
+            print(f"[timing] reward geometry-1 skip "
+                  f"({len(matched)} matched, no near-misses to "
+                  f"corroborate, {_elapsed:.2f}s)")
+            break
         _gt0 = time.monotonic()
         # Unsnapped raw grid slots included: navy snap can pull a
         # dark-art item's slot half a cell off-grid (dimmed flask),
@@ -4512,6 +4655,33 @@ def scan_reward_window(img, names, matrix, price_lookup,
                       / img.width)
             _region = (REWARD_REGION[0], REWARD_REGION[1], _rx,
                        REWARD_REGION[3])
+        if gi >= 1 and _huge_slots:
+            # Slot explosion (>220): no real reward window has
+            # that many slots — the extras are scenery (fire,
+            # minimap) mostly right of the window. Later
+            # geometries only re-probe the left half, where
+            # Favours/vendor windows live (speed, 2026-12-22:
+            # geometry 1 alone searched 191 rects on a
+            # Favours+inventory scene).
+            _region = (_region[0], _region[1],
+                       min(_region[2], 0.52), _region[3])
+        if gi == 1 and len(matched) >= 5 and _geo_records[0]:
+            # Corroboration pass: only the near-miss
+            # neighbourhoods (±1 pitch) get re-probed at the
+            # fallback pitch.
+            _rs = _geo_records[0]
+            _pad = geometry[2] * img.height / 1440.0
+            _region = (
+                max(0.0, (min(r["rect"][0] for r in _rs) - _pad)
+                     / img.width),
+                max(0.0, (min(r["rect"][1] for r in _rs) - _pad)
+                     / img.height),
+                min(_region[2], (max(r["rect"][0] + r["rect"][2]
+                                     for r in _rs) + _pad)
+                     / img.width),
+                min(_region[3], (max(r["rect"][1] + r["rect"][3]
+                                     for r in _rs) + _pad)
+                     / img.height))
         slots = detect_slots(img, _region, geometry,
                              include_unsnapped=True)
         _pitch = geometry[2] * img.height / 1440.0
@@ -4546,6 +4716,7 @@ def scan_reward_window(img, names, matrix, price_lookup,
             skip_rects=[s["rect"] for s in matched],
             tried_rects=tried_rects, timing=_timing, reward=True)
         tried_rects.extend(result.get("tried_rects", []))
+        _geo_records.append(result.get("near_misses", []))
         _new = 0
         for slot in result["slots"]:
             dup = next((m for m in matched
@@ -4571,6 +4742,20 @@ def scan_reward_window(img, names, matrix, price_lookup,
                 occupied_rects.append(rect)
     if not occupied_rects:
         return empty
+    # Cross-geometry near-miss agreement: two geometries are
+    # independent grids/trials on the same screenshot — a name
+    # both nearly accepted at the same rect is promoted (see
+    # near_miss_agreement for why no score/margin rule can do
+    # this). Promoted slots join `matched` before count reading
+    # (uniques are count 1, so they skip it via _needs_count).
+    for _i in range(len(_geo_records)):
+        for _j in range(_i + 1, len(_geo_records)):
+            for _slot in agreed_near_miss_slots(
+                    _geo_records[_i], _geo_records[_j], img,
+                    price_lookup):
+                if not any(_rect_overlap(_slot["rect"], m["rect"])
+                           > 0.3 for m in matched):
+                    matched.append(_slot)
     if matched:
         # Only stackables get count reading (uniques/gems/tablets
         # are count 1 by definition — see _needs_count).
@@ -4617,6 +4802,8 @@ def scan_reward_window(img, names, matrix, price_lookup,
     return {"matches": matches,
             "unmatched_cells": len(unrecognized),
             "occupied_cells": len(occupied_rects),
+            "near_misses": [r for recs in _geo_records
+                            for r in recs],
             "slots": matched,
             "unrecognized_rects": unrecognized,
             "total_value": sum(m["total"] for m in matches)}

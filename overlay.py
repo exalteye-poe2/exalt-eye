@@ -50,6 +50,7 @@ from screen_scan import ScanUnavailable, build_name_index, capture_origin, \
 from stash_scan import (DEBUG_PATH, INVENTORY_GEOMETRY, INVENTORY_REGION,
                         StashScanUnavailable,
                         _load_manifest, _manifest_fresh,
+                        _rect_overlap, agreed_near_miss_slots,
                         detect_inventory_slots, detect_slots,
                         ensure_icons, grid_from_config,
                         load_templates_with_meta, prewarm_uniques,
@@ -454,6 +455,16 @@ def clamp_pill_left(left, width, screen_width, margin=2):
     return min(max(left, margin), screen_width - width - margin)
 
 
+def pill_bound_shift(pill_right, bound):
+    """Leftward shift so a pill ends at or before `bound` (the
+    Essence panel's right edge — pills fully inside the window,
+    Pierre 2026-12-22). 0 when unbounded or already inside.
+    Pure."""
+    if not bound:
+        return 0
+    return max(0, pill_right - bound)
+
+
 def label_specs(slot_results, rates, highlight_best=False):
     """Pure layout: [(x, y, text, color)] anchored bottom-right of slot.
 
@@ -500,6 +511,11 @@ def label_specs(slot_results, rates, highlight_best=False):
             # rightward — never back over the row text (Pierre
             # 2026-12-21: right-aligned pills hid "Orb." etc).
             spec = (x, y + h - 2, text, color, 13, "left")
+            if s.get("pill_max_right"):
+                # Essence boss panel: draw clamps the pill fully
+                # inside the panel's right edge (Pierre
+                # 2026-12-22, image-712e6d68).
+                spec += (s["pill_max_right"],)
         else:
             spec = (x + w - 2, y + h - 2, text, color)
             if s.get("source") == "name":
@@ -760,6 +776,27 @@ def _printed_anchor(cluster_rights, s, img_width, img_height, names=()):
     return anchor
 
 
+def _essence_panel_right(cluster_rights, s):
+    """Estimated RIGHT edge of the centered Essence boss panel.
+
+    Pierre 2026-12-22 (image-712e6d68): the +44*s anchor past
+    the icon put the pills straddling/outside the panel's right
+    edge — "don't like where the pills are put it inside the
+    window". Measured on that screenshot (1900px copy, x1.81 to
+    3440x1440): panel x 967-1555, live WinRT line boxes end
+    ~1513 (they include the row icon + trailing line padding),
+    so the panel's right edge sits ~48*s past the longest OCR
+    line right. The Minotaur panel (image-f543bd03) measures
+    the same way: line right ~1451 incl. icon, edge ~1499.
+    Pills are clamped to this bound at draw time (spec
+    pill_max_right), shifting left just enough to sit fully
+    inside; the anchor itself is unchanged, so short pills
+    keep clearing the icon and only the widest shift. Pure."""
+    if not cluster_rights:
+        return None
+    return max(cluster_rights) + 48 * s
+
+
 def ctrlf_label_slots(matches, icon_slots, img_width, img_height=None):
     """Slots to label for Ctrl+F: OCR printed-name pills + icon labels.
 
@@ -811,6 +848,23 @@ def ctrlf_label_slots(matches, icon_slots, img_width, img_height=None):
     # b77f3998): right-aligned pills grew back over the text.
     # Pills may extend past the book edge — text stays readable.
     anchors = {}
+    panel_rights = {}
+
+    def _close_cluster(cl):
+        rights = [m2["rect"][0] + m2["rect"][2] for m2 in cl]
+        names = [m2["name"] for m2 in cl]
+        for c in cl:
+            anchors[id(c)] = _printed_anchor(
+                rights, s, img_width, img_height, names)
+        # Essence clusters carry their panel's right bound so
+        # the draw can clamp pills fully inside the window
+        # (Pierre 2026-12-22, image-712e6d68).
+        if names and sum("Essence of" in n for n in names) * 2 \
+                >= len(names):
+            bound = _essence_panel_right(rights, s)
+            for c in cl:
+                panel_rights[id(c)] = bound
+
     cluster, cluster_max = [], None
     for m in sorted(printed, key=lambda m: m["rect"][0] + m["rect"][2]):
         right = m["rect"][0] + m["rect"][2]
@@ -829,20 +883,12 @@ def ctrlf_label_slots(matches, icon_slots, img_width, img_height=None):
         # never do.
         if cluster and right - cluster_max > 160 * s \
                 and m["rect"][0] >= cluster_max:
-            for c in cluster:
-                anchors[id(c)] = _printed_anchor(
-                    [m2["rect"][0] + m2["rect"][2] for m2 in cluster],
-                    s, img_width, img_height,
-                    [m2["name"] for m2 in cluster])
+            _close_cluster(cluster)
             cluster, cluster_max = [], None
         cluster.append(m)
         cluster_max = right if cluster_max is None else max(cluster_max,
                                                             right)
-    for c in cluster:
-        anchors[id(c)] = _printed_anchor(
-            [m2["rect"][0] + m2["rect"][2] for m2 in cluster],
-            s, img_width, img_height,
-            [m2["name"] for m2 in cluster])
+    _close_cluster(cluster)
     for m in printed:
         x, y, w, h = m["rect"]
         ocr_names.add(m["name"])
@@ -854,9 +900,12 @@ def ctrlf_label_slots(matches, icon_slots, img_width, img_height=None):
         # bbox + padding), so its centre lands above the anchor,
         # and the OCR word box centre sits above the glyphs.
         # Shift down 13: spec y = centre + 22.
-        slots.append({**m, "align": "left",
-                      "rect": (anchors[id(m)],
-                               y + h / 2 + 2 * s, 0, 22 * s)})
+        slot = {**m, "align": "left",
+                "rect": (anchors[id(m)],
+                         y + h / 2 + 2 * s, 0, 22 * s)}
+        if id(m) in panel_rights:
+            slot["pill_max_right"] = panel_rights[id(m)]
+        slots.append(slot)
     if should_skip_reward_icon(printed, img_width):
         # Printed panel is authoritative: world icon false-matches
         # must not draw or steal the best-pick star (9d42: false
@@ -1137,7 +1186,8 @@ class LabelOverlay:
 
     def _pill(self, text, color, font, right_x, bottom_y,
               border_width=1, pad_x=4, fixed_height=None,
-              center_x=None, center_y=None, left_x=None):
+              center_x=None, center_y=None, left_x=None,
+              max_right=None):
         win = tk.Toplevel(self.root)
         win.withdraw()  # shown together at swap time (no flicker)
         win.overrideredirect(True)
@@ -1158,6 +1208,11 @@ class LabelOverlay:
             # Printed list: LEFT edge pinned to the shared column
             x = round(left_x)
             y = round(bottom_y + 1 - height)
+            if max_right is not None:
+                # Essence panel bound: shift left until the
+                # pill is fully inside the window (Pierre
+                # 2026-12-22, image-712e6d68).
+                x -= pill_bound_shift(x + width, max_right)
         else:
             x, y = pill_window_rect(right_x, bottom_y, width, height)
         bounds = getattr(self, "_bounds", None)
@@ -1204,7 +1259,9 @@ class LabelOverlay:
                     new_windows.append(self._pill(
                         text, color, sfont, None, y + oy,
                         pad_x=max(2, round(4 * scale)),
-                        left_x=x + ox))
+                        left_x=x + ox,
+                        max_right=(spec[6] + ox)
+                        if len(spec) > 6 else None))
                 else:
                     new_windows.append(self._pill(
                         text, color, sfont, x + ox, y + oy,
@@ -1882,6 +1939,9 @@ class Overlay:
             img = mask_pill_rects(
                 img, getattr(getattr(self, "labels", None),
                              "pill_rects", []))
+            # Near-miss agreement is per-screenshot: never let a
+            # previous Ctrl+F's stash pass corroborate this one.
+            self._last_near_misses = []
             _t_capture = time.monotonic() - _t0
             # Probes + speculative printed-panel OCR in PARALLEL
             # (2026-12-20 speed): sequential detect_slots x3 +
@@ -2329,6 +2389,46 @@ class Overlay:
             matches = merge_scan_matches(
                 ocr_matches,
                 icon_result["matches"] if icon_result else [])
+            # Cross-pass near-miss agreement (Pierre 2026-12-22:
+            # Searing Touch + Sandstorm Visage near-missed in
+            # BOTH the stash pass and this reward pass): promote
+            # the agreed ones into the reward result. No-op when
+            # no earlier pass ran on this screenshot.
+            _stash_nm = getattr(self, "_last_near_misses", None)
+            if icon_result and _stash_nm:
+                _promoted = agreed_near_miss_slots(
+                    _stash_nm, icon_result.get("near_misses") or [],
+                    img, ninja.lookup)
+                _kept = []
+                for _slot in _promoted:
+                    if any(_rect_overlap(_slot["rect"], s["rect"])
+                           > 0.3
+                           for s in icon_result["slots"]):
+                        continue
+                    icon_result["slots"].append(_slot)
+                    _kept.append(_slot)
+                if _kept:
+                    _agg = {m["name"]: m
+                            for m in icon_result["matches"]}
+                    for _slot in _kept:
+                        _e = _agg.get(_slot["name"])
+                        if _e is None:
+                            _agg[_slot["name"]] = {
+                                "name": _slot["name"], "count": 1,
+                                "unit_value": _slot["unit_value"],
+                                "total": _slot["total"],
+                                "score": _slot["score"]}
+                        else:
+                            _e["count"] += 1
+                            _e["total"] += _slot["total"]
+                            _e["score"] = min(_e["score"],
+                                               _slot["score"])
+                    icon_result["matches"] = sorted(
+                        _agg.values(), key=lambda m: -m["total"])
+                    icon_result["total_value"] = sum(
+                        m["total"] for m in icon_result["matches"])
+                    matches = merge_scan_matches(
+                        ocr_matches, icon_result["matches"])
             if len(matches) < min_matches:
                 if not report_empty:
                     # Empty, or sparse smart-scan retry: don't draw,
@@ -2531,6 +2631,12 @@ class Overlay:
                     inv_future = pool.submit(scan_inventory_part)
                     result, mode = stash_future.result()
                     inv_result = inv_future.result()
+                # Near-misses of this pass: the reward retry on
+                # the same screenshot promotes the ones both
+                # passes agree on (near_miss_agreement).
+                self._last_near_misses = \
+                    (result.get("near_misses") if result else None) \
+                    or []
                 # Wait for printed-name OCR only when the icon
                 # result is sparse/tiny (Unique Collection tab:
                 # card art matches ~nothing, total <0.01 ex). A
