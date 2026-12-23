@@ -1220,6 +1220,57 @@ def classify_smart_scan(stash_slots, inventory_present, img_width,
     return "reward"
 
 
+def favours_header_detected(lines, img_width, img_height):
+    """Ritual Favours header in the probe's raw OCR lines.
+
+    The speculative printed probe already OCRs crops covering
+    the Favours window's title plaque and TRIBUTE bar (the
+    centered variants span 0.20-0.46w; the bar starts ~0.26w).
+    TRIBUTE is unique to that window — no stash tab, item name
+    or ground label carries the word — and it reads even when
+    the ornate FAVOURS title garbles. Measured 2026-12-23 on
+    Pierre's four Favours screenshots with tesseract (the
+    weaker engine; his machine uses Windows OCR): TRIBUTE hit
+    4/4 scenes, FAVOUR 3/4, and neither word appeared on
+    Unique-tab, Essence-panel or other reward scenes. The hit
+    must sit in the header zone (window x-range, upper screen)
+    so world text elsewhere can never route a scan. Pure —
+    unit tested."""
+    if not lines or not img_width or not img_height:
+        return False
+    for line in lines:
+        try:
+            text, x, y, w, h = line
+        except (TypeError, ValueError):
+            continue
+        t = (text or "").upper()
+        if "TRIBUT" not in t and "FAVOUR" not in t:
+            continue
+        cx = (x + w / 2) / img_width
+        cy = (y + h / 2) / img_height
+        if 0.10 <= cx <= 0.65 and 0.02 <= cy <= 0.40:
+            return True
+    return False
+
+
+def reward_first_plausible(pending, priced, img_width):
+    """Keep a reward-first result instead of running the stash
+    pass: it priced a real window (>=3 matches — the codebase's
+    sparse-retry keep bar) and every non-inventory pill of the
+    pending draw is INSET. A real stash tab priced by the
+    reward pass always includes flush-left first-column pills,
+    so any pill at x < 0.10w — or no pending draw at all —
+    sends the scan back to the stash pass on the same
+    screenshot. Pure — unit tested."""
+    if not pending or not priced or priced < 3:
+        return False
+    specs = pending[-1][0]
+    window = [s for s in specs if s[0] < img_width * 0.70]
+    if not window:
+        return False
+    return all(s[0] >= img_width * 0.10 for s in window)
+
+
 def _log_display_session():
     """Print session/scaling diagnostics (Linux alpha).
 
@@ -1955,6 +2006,11 @@ class Overlay:
             # Near-miss agreement is per-screenshot: never let a
             # previous Ctrl+F's stash pass corroborate this one.
             self._last_near_misses = []
+            # Raw OCR lines of the speculative printed probe
+            # (filled by _left_panel_printed_matches): the
+            # Favours fast-routing check reads the window
+            # header from them.
+            self._probe_ocr_lines = []
             _t_capture = time.monotonic() - _t0
             # Probes + speculative printed-panel OCR in PARALLEL
             # (2026-12-20 speed): sequential detect_slots x3 +
@@ -2065,52 +2121,88 @@ class Overlay:
                     _discard_pending()
                     self._scan_worker(img)
             elif mode == "stash":
-                priced = self._stash_worker(img, stash_slots,
-                                            report_empty=False)
-                stash_priced = getattr(self, "_last_stash_priced",
-                                       None)
-                print(f"[smart] mode=stash priced={priced} "
-                      f"stash_priced={stash_priced} "
-                      f"stash_slots={len(stash_slots)}")
-                _retry_min = (stash_retry_min_matches(
-                    stash_slots, img.width, stash_priced)
-                    if stash_priced == 0 else None)
-                if not priced:
-                    print("[smart] stash pass empty, reward fallback")
-                    _discard_pending()
-                    self._scan_worker(img)
-                elif _retry_min is not None:
-                    # Only the inventory priced: this "stash" may
-                    # be a reward window (Ritual 2026-12-22).
-                    print("[smart] stash side priced 0, reward "
-                          f"retry (same screenshot, keep >="
-                          f"{_retry_min})")
-                    retry = self._scan_worker(
-                        img, report_empty=False,
-                        min_matches=_retry_min)
-                    print(f"[smart] reward retry priced={retry} "
-                          f"({'kept' if retry >= _retry_min else 'discarded, stash kept'})")
-                elif getattr(self, "_last_stash_inset_column",
-                             False):
-                    # Stash pass priced one inset column: sparse
-                    # reward window misread as a tab (Favours
-                    # 2026-12-22). Reward retry replaces it only
-                    # if it prices >=3.
-                    print("[smart] stash pass priced an inset "
-                          "single column, reward retry (same "
-                          "screenshot)")
-                    retry = self._scan_worker(img, report_empty=False,
-                                              min_matches=3)
-                    print(f"[smart] reward retry priced={retry} "
-                          f"({'kept' if retry >= 3 else 'discarded, stash kept'})")
-                elif (priced <= 2 and len(stash_slots) >= 12) or \
-                        getattr(self, "_last_stash_suspicious", False):
-                    print("[smart] stash pass sparse/suspicious, "
-                          "reward retry (same screenshot)")
-                    retry = self._scan_worker(img, report_empty=False,
-                                              min_matches=3)
-                    print(f"[smart] reward retry priced={retry} "
-                          f"({'kept' if retry >= 3 else 'discarded, stash kept'})")
+                # Fast routing (2026-12-23): a Ritual Favours
+                # window misclassifies as stash (world scenery
+                # fills the probe strip), so the doomed stash
+                # pass burned ~5s before the reward retry below
+                # priced the window. The speculative probe OCR
+                # already read the window's FAVOURS / TRIBUTE
+                # header (favours_header_detected) — when it
+                # did, run the reward pass FIRST and keep it
+                # only if the result is a plausible inset
+                # window (reward_first_plausible). Any other
+                # outcome falls through to the normal stash
+                # pass on the same screenshot: a misroute
+                # costs one reward pass, never the tab.
+                _rf_kept = False
+                if favours_header_detected(
+                        getattr(self, "_probe_ocr_lines", None),
+                        img.width, img.height):
+                    print("[smart] route=reward-first (Favours "
+                          "header in probe OCR)")
+                    _rf_priced = self._scan_worker(
+                        img, report_empty=False)
+                    print(f"[smart] reward-first priced="
+                          f"{_rf_priced}")
+                    if reward_first_plausible(
+                            self._pending_scan_results,
+                            _rf_priced, img.width):
+                        print("[smart] reward-first kept (inset "
+                              "window result), stash pass "
+                              "skipped")
+                        priced = _rf_priced
+                        _rf_kept = True
+                    else:
+                        print("[smart] reward-first implausible, "
+                              "stash fallback (same screenshot)")
+                        _discard_pending()
+                if not _rf_kept:
+                    priced = self._stash_worker(img, stash_slots,
+                                                report_empty=False)
+                    stash_priced = getattr(self, "_last_stash_priced",
+                                           None)
+                    print(f"[smart] mode=stash priced={priced} "
+                          f"stash_priced={stash_priced} "
+                          f"stash_slots={len(stash_slots)}")
+                    _retry_min = (stash_retry_min_matches(
+                        stash_slots, img.width, stash_priced)
+                        if stash_priced == 0 else None)
+                    if not priced:
+                        print("[smart] stash pass empty, reward fallback")
+                        _discard_pending()
+                        self._scan_worker(img)
+                    elif _retry_min is not None:
+                        # Only the inventory priced: this "stash" may
+                        # be a reward window (Ritual 2026-12-22).
+                        print("[smart] stash side priced 0, reward "
+                              f"retry (same screenshot, keep >="
+                              f"{_retry_min})")
+                        retry = self._scan_worker(
+                            img, report_empty=False,
+                            min_matches=_retry_min)
+                        print(f"[smart] reward retry priced={retry} "
+                              f"({'kept' if retry >= _retry_min else 'discarded, stash kept'})")
+                    elif getattr(self, "_last_stash_inset_column",
+                                 False):
+                        # Stash pass priced one inset column: sparse
+                        # reward window misread as a tab (Favours
+                        # 2026-12-22). Reward retry replaces it only
+                        # if it prices >=3.
+                        print("[smart] stash pass priced an inset "
+                              "single column, reward retry (same "
+                              "screenshot)")
+                        retry = self._scan_worker(img, report_empty=False,
+                                                  min_matches=3)
+                        print(f"[smart] reward retry priced={retry} "
+                              f"({'kept' if retry >= 3 else 'discarded, stash kept'})")
+                    elif (priced <= 2 and len(stash_slots) >= 12) or \
+                            getattr(self, "_last_stash_suspicious", False):
+                        print("[smart] stash pass sparse/suspicious, "
+                              "reward retry (same screenshot)")
+                        retry = self._scan_worker(img, report_empty=False,
+                                                  min_matches=3)
+                        print(f"[smart] reward retry priced={retry} "
+                              f"({'kept' if retry >= 3 else 'discarded, stash kept'})")
             else:
                 priced = self._scan_worker(
                     img, report_empty=False,
@@ -2175,9 +2267,11 @@ class Overlay:
             self._name_index = (ninja.fetched_at,
                                 build_name_index(ninja.categories))
         variant_lists = []
+        raw_lines = []
         _t0 = time.monotonic()
         def _variant(variant):
             lines = ocr_left_panel_retry_lines(img, variant=variant)
+            raw_lines.extend(lines)
             return match_lines(lines, self._name_index[1])
         with ThreadPoolExecutor(max_workers=7) as pool:
             futs = {pool.submit(_variant, v): v
@@ -2198,6 +2292,10 @@ class Overlay:
         print(f"[ocr] left-panel consensus: "
               f"{len(matches)} printed hits in "
               f"{time.monotonic() - _t0:.2f}s")
+        # Unmatched raw lines too: the Favours header check in
+        # _smart_worker reads the window title / TRIBUTE bar
+        # from them (they never match an item name).
+        self._probe_ocr_lines = raw_lines
         return matches
 
     def _scan_worker(self, img=None, report_empty=True,

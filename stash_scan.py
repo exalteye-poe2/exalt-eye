@@ -3801,7 +3801,18 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
                         timing.get("searched_before", 0) + len(searched_rects)
                     timing["searched_after"] = \
                         timing.get("searched_after", 0) + len(_kept)
-                searched_rects = _kept[:20 if not sweeps else 32]
+                # Cap 32 in reward mode too (was 20): the cap
+                # cuts by coarse rank, and on a real Favours grid
+                # the searched list runs to ~94 rects (gear
+                # component cells, scenery twins), so ranks 21-32
+                # hold real items — Pierre's Omen of Resurgence
+                # twin ranked 24th by coarse score (0.549, its
+                # sibling twin fell under the 0.38 floor at 0.37)
+                # while refine scores it 0.878 at the true offset;
+                # at cap 20 it was never searched and the omen
+                # drew no pill (video frames, 2026-12-23). The
+                # refined-acceptance bar (0.80) is unchanged.
+                searched_rects = _kept[:32]
         except Exception:  # noqa: BLE001 - pruning must never break scan
             pass
     searched = {id(r) for r in searched_rects}
