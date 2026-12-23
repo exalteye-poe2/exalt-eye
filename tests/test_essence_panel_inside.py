@@ -1,21 +1,31 @@
-"""Essence boss-panel pills INSIDE the window (Pierre 2026-12-22,
-image-712e6d68: "don't like where the pills are put it inside
-the window").
+"""Essence boss-panel pill placement (Pierre 2026-12-22).
 
-Measured on that screenshot (1900px copy, x1.81 to 3440x1440):
-panel x 967-1555, y ~270-745; essence text ends ~1430, row
-icons end ~1485; live WinRT line boxes end ~1513 (line box
-includes the icon + trailing padding). The +44*s anchor put
-pill lefts at ~1557 — straddling the panel's right edge, bodies
-outside over the scenery.
+Morning (image-712e6d68): "put it inside the window" — slots
+carried pill_max_right = longest line right + 48*s and the
+draw shifted pills left to sit fully inside the panel.
 
-Fix: each Essence cluster carries pill_max_right = longest
-line right + 48*s (the panel edge measured on BOTH real panels:
-Faridun 1513+42, Minotaur line right ~1451 + 48 = edge 1499).
-label_specs forwards it as spec[6]; the draw shifts a pill
-left by pill_bound_shift() until its right edge is inside.
-The anchor itself is unchanged, so a pill only moves when it
-would actually cross the edge."""
+Evening (image-9516dc3c, Zealous Courser): SUPERSEDED. The
+bound dragged every pill wider than ~4*s back left until its
+right edge met longest+48 — onto the essence ICON at the end
+of the row and the last glyphs ("what i meant is the pill
+sits over the essence icon"). A left-aligned column past
+the text+icon zone followed the same evening.
+
+22:31 (image-1edcad4b, Blood Priestess): SUPERSEDED AGAIN.
+Pierre keeps the right-side column but anchors it to the
+PANEL's right border: slot x is now the drawn pill's shared
+RIGHT edge = estimated border - 6*s inset (see
+_printed_panel_right). The pill_bound_shift mechanism
+remains for future specs; printed slots carry no bound.
+
+Faridun scene below is the morning's: line boxes (text +
+icon + padding) ending at 1513, panel x 967-1555. The
+estimator's pad is calibrated on the Priestess geometry,
+whose border sits much further past the priced lines, so
+on this icon-inclusive-box scene the column overshoots the
+eyeballed border — accepted and documented in
+_printed_panel_right: overshoot only costs flushness, the
+pills still clear every line box and share one right edge."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
@@ -41,25 +51,27 @@ def _faridun_rows():
             _row("Greater Essence of Enhancement", 1046, 575, 467)]
 
 
-def test_essence_slots_carry_panel_bound():
+def test_essence_slots_panel_right_no_bound():
     slots = overlay.ctrlf_label_slots(_faridun_rows(), [], W, H)
     assert len(slots) == 4, slots
     for s in slots:
-        # anchor unchanged: longest line right + 44
-        assert s["rect"][0] == 1513 + 44, s
-        # bound: longest line right + 48 = panel right edge
-        assert s["pill_max_right"] == 1513 + 48, s
+        # slot x = shared pill RIGHT edge: longest line right
+        # + 169 (border estimate) - 6 (inset)
+        assert s["rect"][0] == 1513 + 163, s
+        # NO inside-the-window bound (removed 2026-12-22)
+        assert "pill_max_right" not in s, s
 
 
-def test_essence_spec_forwards_bound():
+def test_essence_spec_forwards_panel_right():
     slots = overlay.ctrlf_label_slots(_faridun_rows(), [], W, H)
     specs = overlay.label_specs(slots, {"chaos": 27.5,
                                         "exalted": 330},
                                 highlight_best=True)
     assert len(specs) == 4, specs
     for sp in specs:
-        assert len(sp) > 6 and sp[6] == 1513 + 48, sp
-        assert sp[5] == "left", sp
+        assert len(sp) <= 6, sp  # no bound element
+        assert sp[5] == "panel-right", sp
+        assert sp[0] == 1513 + 163, sp  # shared right edge
 
 
 def test_book_slots_have_no_panel_bound():
@@ -72,34 +84,44 @@ def test_book_slots_have_no_panel_bound():
                                         "exalted": 330},
                                 highlight_best=True)
     assert all(len(sp) <= 6 for sp in specs), specs
+    # Book column base: longest line right 750 + 44 - 6 = 788.
+    # Since 2026-12-23 the drawn column shifts right when
+    # the widest pill would cover the longest line — here
+    # "★ 2.8 chaos" (~105px) would start at 683 < 750 — so
+    # the specs share one column right of the base and
+    # every pill starts right of the text end (see
+    # _printed_clear_of_text). Still no bound element.
+    xs = {sp[0] for sp in specs}
+    assert len(xs) == 1 and xs.pop() > 750 + 38, specs
+    for sp, wdt in zip(specs, (105, 90, 90)):
+        assert sp[0] - wdt >= 750, (sp, wdt)
+    assert all(sp[5] == "panel-right" for sp in specs), specs
 
 
 def test_pill_bound_shift():
+    # Mechanism retained (unused by printed slots now).
     assert overlay.pill_bound_shift(1638, 1561) == 77
     assert overlay.pill_bound_shift(1500, 1561) == 0
     assert overlay.pill_bound_shift(1638, None) == 0
     assert overlay.pill_bound_shift(1638, 0) == 0
 
 
-def test_rendered_mock_pills_inside_panel():
-    # Geometry mock of the draw: pill left = anchor, width from
-    # the real pill texts at 13pt bold (~81px for "0.42 ex",
-    # ~100px for the starred "★ 3.1 ex" incl. padding), then
-    # the draw's bound shift is applied.
-    panel_left, panel_right = 967, 1555  # measured, image-712e6d68
+def test_rendered_mock_pills_clear_line_boxes():
+    # Geometry mock of the draw: pill RIGHT edge = slot x
+    # (shared), widths from the real pill texts at 13pt bold
+    # (~81px for "0.42 ex", ~100px for "★ 3.1 ex"). Every
+    # pill must END at the shared right edge and START right
+    # of every line box — the boxes include text + icon +
+    # padding, so clearing them clears both no-draw zones.
     slots = overlay.ctrlf_label_slots(_faridun_rows(), [], W, H)
-    anchor = slots[0]["rect"][0]
-    bound = slots[0]["pill_max_right"]
+    right = slots[0]["rect"][0]
+    boxes = [r["rect"] for r in _faridun_rows()]
     for width in (81, 100):
-        right = anchor + width
-        left = anchor - overlay.pill_bound_shift(right, bound)
-        right = left + width
-        assert panel_left < left, (width, left)
-        # Fully inside the ESTIMATED panel edge (bound = the
-        # measured edge +48*s from the line right; the true
-        # edge 1555 is within 6px of the 1561 estimate).
-        assert right <= bound, (width, right)
-        assert right <= panel_right + 6, (width, right)
+        left = overlay.clamp_pill_left(right - width, width, W)
+        assert left + width == right, (width, left, right)
+        for (bx, _by, bw, _bh) in boxes:
+            assert left >= bx + bw, (width, left, bx + bw)
+        assert left + width <= W, (width, left)  # on screen
 
 
 if __name__ == "__main__":
