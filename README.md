@@ -1,6 +1,6 @@
 # Exalt Eye — Linux alpha
 
-A Path of Exile 2 price overlay inspired by Divine Flow: price check,
+A Path of Exile 2 price overlay inspired by Divine Flow:
 one-shot screen scan, stash icon scan, currency / Expedition / Ritual /
 Abyss / Breach price panels, and a session loot tracker. Labels and
 panels draw over the game in Borderless / Windowed Fullscreen.
@@ -19,8 +19,8 @@ panels draw over the game in Borderless / Windowed Fullscreen.
 
 | OS | File | Notes |
 |---|---|---|
-| **Windows** | `exalt-eye-windows-v0.1-alpha.zip` | The original build. Windows OCR, `run.bat`. |
-| **Linux** | `exalt-eye-linux-v0.1-alpha.zip` | **This build.** Tesseract OCR, just `./run.sh` (first launch installs everything). X11 session recommended (see below). |
+| **Windows** | `exalt-eye-windows-exe.zip` | The original build. Windows OCR, just double-click `ExaltEye.exe` — no Python needed. |
+| **Linux** | `exalt-eye-linux-exe.zip` | **This build.** Tesseract OCR, just run `./ExaltEye` — no Python needed. X11 session recommended (see below). |
 
 The two zips are different builds — do not mix files between them.
 Website: https://exalteye-poe2.github.io/exalt-eye/ ·
@@ -48,9 +48,7 @@ that for every app, so expect some or all of:
   gives the overlay a compositor-approved capture path — your
   desktop may flash or ask permission);
 - label pills appearing in the wrong place, not on top, or blocking
-  clicks on their own small rectangle (Esc still hides them);
-- clipboard price check (Ctrl+E) not seeing the game's copy
-  (`wl-clipboard`'s `wl-paste` is used as a fallback when installed).
+  clicks on their own small rectangle (Esc still hides them).
 
 If your game runs through **XWayland** (common with Heroic/Wine on
 a Wayland desktop), hotkeys and capture often work while the game
@@ -66,46 +64,49 @@ fullscreen hides every overlay, on every OS).
 
 ## Install (Linux)
 
-1. Install the system packages — Python 3.11+, Tkinter, Tesseract:
+1. The exe build still needs the **Tesseract** binary for OCR
+   (everything else, Python included, is bundled):
 
    ```bash
    # Debian / Ubuntu
-   sudo apt install python3 python3-venv python3-tk tesseract-ocr
+   sudo apt install tesseract-ocr
    # Fedora
-   sudo dnf install python3 python3-tkinter tesseract
+   sudo dnf install tesseract
    # Arch
-   sudo pacman -S python tk tesseract
+   sudo pacman -S tesseract
    ```
 
-2. Unzip `exalt-eye-linux-v0.1-alpha.zip` anywhere, e.g. `~/exalt-eye`.
-3. In that folder, just start it:
+2. Unzip `exalt-eye-linux-exe.zip` anywhere. The zip contains a
+   single **`ExaltEye`** folder — everything is inside it.
+3. Open the `ExaltEye` folder and start it from inside that folder:
 
    ```bash
-   ./run.sh       # first launch installs everything, then starts the overlay
+   ./ExaltEye
    ```
 
-   On the first launch, `run.sh` runs the same setup as `install.sh`
-   (creates `.venv`, installs the pip dependencies) and then starts
-   the overlay; later launches go straight in. (`install.sh` checks
-   for Tkinter/Tesseract and prints the distro command if missing; it
-   never runs sudo itself — and you can still run it yourself any
-   time. Prefer manual? `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`,
-   then `.venv/bin/python overlay.py`.)
+   On first launch it also adds an **Exalt Eye** entry to your
+   Desktop / applications menu. **No Python to install.**
 
 4. Start PoE2 (Heroic/Steam/…), set **Borderless / Windowed
    Fullscreen**, and try **Ctrl+F** with your stash open.
 
 First stash scan downloads the poe.ninja icon database into
-`icons/` (one-time, refreshed weekly). Updating later: unzip the
-new Linux zip over the folder, keep your `config.json` and
-`icons/`, restart `./run.sh` — it re-installs by itself if the
-dependencies changed.
+`icons/` (one-time, refreshed weekly).
+
+**Updates are automatic:** Exalt Eye checks GitHub once per launch;
+when a new version is out it offers a one-click update and restarts
+itself — your `config.json`, `icons/` and loot session are kept.
+Coming from the old Python version? Download the exe zip once and
+run it — after that, updates happen inside the app.
+
+(Running from source instead: install Python 3.11+ + Tkinter +
+Tesseract, unzip the source, run `./run.sh` — the first launch
+installs the pip dependencies by itself.)
 
 ## Use
 
 | Hotkey | What it does |
 |---|---|
-| **Ctrl+E** | Price check: hover an item in game, press it. Sends the game's own Ctrl+C, reads the clipboard, shows poe.ninja price and/or live trade listings + median. Added to your loot session. |
 | **Ctrl+F** | **Smart scan**: ONE screenshot, auto-detects **stash + inventory** (icon-matched slots, OCR stack numbers, price label per slot, total-worth pills) or **reward / printed-name window** for **every mechanic** (OCR names + icon-matched reward grid, best pick starred ★). If the first pass finds nothing, the other runs on the same screenshot. Labels only by default. First stash scan downloads ~550 icons into `icons/` (one-time, refreshed weekly). |
 | **F4** | Currency exchange helper: live div/chaos/exalted rates, conversions, what 1 div buys, top exchange items, best stackables to sell for chaos. |
 | **F6** | Currency + Fragments price panel (divine + exalted). |
@@ -121,7 +122,8 @@ dependencies changed.
 Price display rule everywhere: ≥ 1 divine shows divines, else
 ≥ 1 chaos worth shows chaos, else exalted (live poe.ninja rates).
 Ctrl+F deliberately does **not** price rare gear (uniques +
-omens/currency/stackables only) — hover + Ctrl+E for rares.
+omens/currency/stackables only) — pricing a single item by its
+stats is Exiled Exchange 2's job, not Exalt Eye's.
 Named skill/support gems have no poe.ninja price and are left
 blank; only uncut gems are priced.
 
@@ -130,21 +132,24 @@ blank; only uncut gems are priced.
 `"stash_labels": false` turns slot labels off). League defaults to
 `Conquerors of Wraeclast`.
 
+Loot session note: items were logged into the F11 session by the
+Ctrl+E price check, removed 2026-12-22 (single-item pricing is
+Exiled Exchange 2's job). The panel still shows and manages a
+session logged by older versions, but nothing adds new items to
+it anymore.
+
 ## How it works / ToS note
 
-One manual keypress = one action: (1) price check sends the game's
-own Ctrl+C and reads the clipboard, (2) scans take **one**
-screenshot and OCR/icon-match it, (3) prices come from public
-poe.ninja / trade APIs. No game-memory reading, no constant
-screen-scraping, no automation, no hover pricing. Same approach as
-long-standing community price checkers; third-party tools are still
-"use at your own risk" — GGG can change policy, and OCR overlays
-sit in a greyer area than clipboard tools, which is exactly why
-every scan is one-shot and user-triggered.
+One manual keypress = one action: (1) scans take **one**
+screenshot and OCR/icon-match it, (2) prices come from the public
+poe.ninja API. No game-memory reading, no constant
+screen-scraping, no automation, no hover pricing. Third-party
+tools are still "use at your own risk" — GGG can change policy,
+which is exactly why every scan is one-shot and user-triggered.
 
 Linux platform layer (`platform_linux.py`): screenshot via **mss**
 → Pillow ImageGrab → grim/gnome-screenshot/spectacle; OCR via
-**Tesseract** (pytesseract); global hotkeys / Ctrl+C / click watcher
+**Tesseract** (pytesseract); global hotkeys / click watcher
 via **pynput**; label pills are small borderless windows with
 best-effort X11 click-through (python-xlib).
 
@@ -158,12 +163,8 @@ best-effort X11 click-through (python-xlib).
   printed-name scans (Ctrl+F) and stack counts may miss more often.
   Icon matching (Ctrl+F stash/reward grids) is unaffected.
 - Primary monitor only; 100% scaling recommended.
-- Rare/magic gear icons are not identified by scans (Ctrl+E them);
+- Rare/magic gear icons are not identified by scans;
   cut skill/support gems are unrecognized; totals are estimates.
-- If Heroic/Steam runs the game in a sandbox (Flatpak), clipboard
-  sharing with the overlay may need the usual X11/Wayland clipboard
-  permissions — running the overlay from a normal terminal (not
-  Flatpak) is recommended.
 
 ## Troubleshooting
 
@@ -176,9 +177,6 @@ best-effort X11 click-through (python-xlib).
 - **"No OCR engine: Tesseract is not installed":** install the
   distro package above (the pip package alone is not enough),
   restart `./run.sh`.
-- **Ctrl+E says "No item found":** hover the item, game focused,
-  Borderless mode. On Wayland try installing `wl-clipboard`.
-  Wine/Heroic clipboard sync can lag — press Ctrl+E again.
 - **Labels offset / wrong monitor:** 100% scaling, primary
   monitor, default UI scale; send a screenshot + resolution for
   calibration. A manual `"stash_grid"` in `config.json` overrides
