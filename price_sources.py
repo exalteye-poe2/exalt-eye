@@ -1,13 +1,10 @@
-"""Price data sources: poe.ninja (aggregated) + official trade API (live).
+"""Price data source: poe.ninja (aggregated).
 
 Verified live 2026-12-19 from the build VM:
 - poe.ninja PoE2 economy endpoints return JSON for league
   "Conquerors of Wraeclast". Exchange overviews give primaryValue in Divine
   Orbs and core.rates {exalted: 300, chaos: 21.35} (units per Divine).
   Stash item overviews give uniques with primaryValue in Divine.
-- pathofexile.com/api/trade2 data + search endpoints answer WITHOUT a
-  POESESSID cookie (HTTP 200), with X-Rate-Limit-* headers. A cookie is
-  still supported via config in case Cloudflare starts challenging.
 
 Only stdlib urllib is used, so the app has no HTTP dependency.
 """
@@ -23,13 +20,11 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from statistics import median
 
-USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+USER_AGENT = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/131.0 Safari/537.36 "
               "PoE2PriceOverlay/1.0 (personal price-check tool)")
 
-CACHE_DIR = Path(__file__).parent / "cache"
 
 
 class RateLimited(Exception):
@@ -89,7 +84,7 @@ EXCHANGE_CATEGORIES = [
     # 2026-12-20: 17 priced items with icons — Sanguar
     # Resin/Thread/Oil, Crimson/Scarlet/Vermilion tiers,
     # Bloodvials, Raw Bloodstone). Pierre's inventory stacks
-    # were unlabeled and Ctrl+E showed no price without it.
+    # were unlabeled without it.
     "Forgemarks",
 ]
 UNIQUE_CATEGORIES = [
@@ -324,6 +319,16 @@ class NinjaClient:
         for cat in EXCHANGE_CATEGORIES:
             data = fetched.get(("exchange", cat))
             if data is None:
+                # Category fetch failed / rate-limited this round:
+                # reuse the last good overview instead of dropping
+                # the whole category from the index. Dropping it
+                # left matched items price-less (unit_value None) —
+                # they listed in the scan panel but label_specs
+                # silently drew no pill (Molten Tenet, Ritual
+                # Favours 2026-12-23: "5 label specs for 6 priced
+                # matches" during a poe.ninja 429 backoff).
+                data = self._raw.get(("exchange", cat))
+            if data is None:
                 continue
             core = data.get("core", {})
             if core.get("rates"):
@@ -370,6 +375,9 @@ class NinjaClient:
         for cat in UNIQUE_CATEGORIES:
             data = fetched.get(("stash", cat))
             if data is None:
+                # Same stale-category fallback as exchange above.
+                data = self._raw.get(("stash", cat))
+            if data is None:
                 continue
             rows = []
             for line in data.get("lines", []):
@@ -391,163 +399,23 @@ class NinjaClient:
 
 
 # --------------------------------------------------------------------------
-# Official trade API (rare/magic gear + live listings)
+# Currency rates holder
 # --------------------------------------------------------------------------
 
-@dataclass
-class Listing:
-    amount: float
-    currency: str
-    divine_value: float | None
-    seller: str = ""
-
-
-@dataclass
-class TradeResult:
-    query_id: str
-    total: int
-    listings: list[Listing]
-    search_url: str
-
-    @property
-    def median_divine(self) -> float | None:
-        vals = [l.divine_value for l in self.listings if l.divine_value]
-        return median(vals) if vals else None
-
-
 class TradeClient:
-    def __init__(self, league: str, poesessid: str = "", rates: dict | None = None):
+    """League + currency rates (units per Divine) shared with the panels.
+
+    This used to query the official trade API for the Ctrl+E hover
+    price check. That feature was removed on 2026-12-22: pricing a
+    single item by its stats is Exiled Exchange 2's job; Exalt Eye
+    prices whole windows (Ctrl+F). What remains is the rates dict —
+    filled from poe.ninja by the overlay (overlay.trade.rates) and
+    read by the category panels, the exchange helper and the loot
+    session, exactly as before."""
+
+    def __init__(self, league: str, rates: dict | None = None):
         self.league = league
-        self.cookie = poesessid.strip()
         self.rates = rates or {}
-        self._stats: list[tuple[re.Pattern, str]] | None = None
-        self._blocked_until = 0.0
-
-    # -- stat text -> stat id mapping (downloaded once, cached on disk) --
-    def _load_stats(self) -> list[tuple[re.Pattern, str]]:
-        if self._stats is not None:
-            return self._stats
-        CACHE_DIR.mkdir(exist_ok=True)
-        cache_file = CACHE_DIR / "trade_stats.json"
-        data = None
-        if cache_file.exists() and time.time() - cache_file.stat().st_mtime < 7 * 86400:
-            try:
-                data = json.loads(cache_file.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                data = None
-        if data is None:
-            data, _ = _http_json("https://www.pathofexile.com/api/trade2/data/stats",
-                                 cookie=self.cookie)
-            cache_file.write_text(json.dumps(data), encoding="utf-8")
-        patterns: list[tuple[re.Pattern, str]] = []
-        groups = sorted(data.get("result", []),
-                        key=lambda g: 0 if g.get("id") == "explicit" else 1)
-        for group in groups:
-            if group.get("id") == "pseudo":
-                continue  # pseudo stats don't match raw mod text
-            for entry in group.get("entries", []):
-                text = entry.get("text", "")
-                if not text or "#" not in text:
-                    continue
-                # "+#% to Fire Resistance" -> regex capturing the number(s)
-                regex = re.escape(text).replace(r"\#", r"(-?\d+(?:\.\d+)?)")
-                regex = r"\+?" + regex  # item text: "+35% to Fire Resistance"
-                patterns.append((re.compile(f"^{regex}$", re.I), entry["id"]))
-        self._stats = patterns
-        return patterns
-
-    def match_mod(self, mod_text: str) -> tuple[str, float] | None:
-        """Return (stat_id, value) for a mod line, value = mean of its numbers."""
-        for pattern, stat_id in self._load_stats():
-            m = pattern.match(mod_text.strip())
-            if m:
-                nums = [float(g) for g in m.groups()]
-                return stat_id, sum(nums) / len(nums)
-        return None
-
-    def build_query(self, item, roll_fraction: float = 0.85,
-                    max_filters: int = 8) -> dict:
-        filters = []
-        for mod in item.explicit_mods:
-            hit = self.match_mod(mod)
-            if not hit:
-                continue
-            stat_id, value = hit
-            # Negative mods (e.g. -10% res) shouldn't get a min filter.
-            if value <= 0:
-                continue
-            filters.append({"id": stat_id,
-                            "value": {"min": round(value * roll_fraction, 2)},
-                            "disabled": False})
-            if len(filters) >= max_filters:
-                break
-        query: dict = {
-            "status": {"option": "online"},
-            "stats": [{"type": "and", "filters": filters}],
-        }
-        if item.rarity == "Unique" and item.name:
-            query["name"] = item.name
-        elif item.base_type:
-            query["type"] = item.base_type
-        if item.corrupted:
-            query.setdefault("filters", {})["misc_filters"] = {
-                "filters": {"corrupted": {"option": "true"}}}
-        return query
-
-    def _to_divine(self, amount: float, currency: str) -> float | None:
-        cur = currency.lower()
-        if cur in ("divine", "div"):
-            return amount
-        rate = self.rates.get(cur)
-        return amount / rate if rate else None
-
-    def search(self, item, roll_fraction: float = 0.85) -> TradeResult:
-        if time.time() < self._blocked_until:
-            raise RateLimited(self._blocked_until - time.time())
-        league_q = urllib.parse.quote(self.league)
-        search_url = f"https://www.pathofexile.com/api/trade2/search/poe2/{league_q}"
-        query = self.build_query(item, roll_fraction)
-        try:
-            data, _ = _http_json(search_url,
-                                 body={"query": query, "sort": {"price": "asc"}},
-                                 cookie=self.cookie, timeout=60)
-        except RateLimited as e:
-            self._blocked_until = time.time() + e.retry_after
-            raise
-        result_ids = data.get("result", [])
-        total = data.get("total", len(result_ids))
-        # Too strict? Retry once with half the stat filters.
-        filters = query["stats"][0]["filters"]
-        if total == 0 and len(filters) > 2:
-            query["stats"][0]["filters"] = filters[: max(2, len(filters) // 2)]
-            data, _ = _http_json(search_url,
-                                 body={"query": query, "sort": {"price": "asc"}},
-                                 cookie=self.cookie, timeout=60)
-            result_ids = data.get("result", [])
-            total = data.get("total", len(result_ids))
-        query_id = data.get("id", "")
-        listings: list[Listing] = []
-        if result_ids:
-            ids = ",".join(result_ids[:10])
-            fetch_url = (f"https://www.pathofexile.com/api/trade2/fetch/{ids}"
-                         f"?query={urllib.parse.quote(query_id)}&realm=poe2")
-            fdata, _ = _http_json(fetch_url, cookie=self.cookie)
-            for entry in fdata.get("result", []):
-                if not entry:
-                    continue
-                price = (entry.get("listing") or {}).get("price") or {}
-                amount, currency = price.get("amount"), price.get("currency", "")
-                if amount is None:
-                    continue
-                listings.append(Listing(
-                    amount=float(amount), currency=currency,
-                    divine_value=self._to_divine(float(amount), currency),
-                    seller=(entry.get("listing") or {}).get("account", {}).get("name", ""),
-                ))
-        web_url = (f"https://www.pathofexile.com/trade2/search/poe2/"
-                   f"{league_q}/{query_id}")
-        return TradeResult(query_id=query_id, total=total,
-                           listings=listings, search_url=web_url)
 
 
 def format_price(divine: float | None, rates: dict) -> str:

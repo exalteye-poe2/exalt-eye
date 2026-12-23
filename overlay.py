@@ -572,6 +572,15 @@ def label_specs(slot_results, rates, highlight_best=False):
     the exact same specs with PIL. highlight_best (reward windows):
     the most valuable slot's label gets a ★ prefix + gold, so the
     best pick is obvious at a glance."""
+    # A matched slot with no price in the index gets no pill —
+    # but never silently: the shortfall ("5 label specs for 6
+    # priced matches", Molten Tenet 2026-12-23) was undiagnosable
+    # until the dropped slot was named in the log.
+    for s in slot_results:
+        if s.get("rect") and s.get("unit_value") is None \
+                and s.get("name"):
+            print(f"[labels] no pill for {s['name']!r}: "
+                  f"no price in poe.ninja index")
     priced = [s for s in slot_results
               if s.get("rect") and s.get("unit_value") is not None
               # Scenery false slots can sit partly off-screen

@@ -39,6 +39,7 @@ import hashlib
 import io
 import json
 import re
+import sys
 import threading
 import time
 import urllib.parse
@@ -48,7 +49,11 @@ from pathlib import Path
 from price_sources import (EXCHANGE_CATEGORIES, UNIQUE_CATEGORIES,
                            USER_AGENT, _http_json)
 
-APP_DIR = Path(__file__).parent
+# Frozen (PyInstaller) builds: data files (config.json, icons/)
+# live next to the executable, not inside the bundle. Plain
+# `python overlay.py` runs keep the historical source-dir path.
+APP_DIR = (Path(sys.executable).parent if getattr(sys, "frozen", False)
+           else Path(__file__).parent)
 ICONS_DIR = APP_DIR / "icons"
 MANIFEST_PATH = ICONS_DIR / "manifest.json"
 TEMPLATES_PATH = ICONS_DIR / "templates.npz"
@@ -1696,6 +1701,18 @@ def match_uncut_gem(img, rect) -> tuple[str, float, tuple] | None:
         cells.append(cell)
         rects.append(((x + dx, y + dy, w, h), cell))
     scores = _gem_vectors(cells) @ tmpl_matrix.T  # (crops, types)
+    # Cross-stage gate (reward-scan speed, 2026-12-23): the full
+    # search costs ~28 crops per rect and the gem pass runs it on
+    # EVERY unmatched cell (~300 on a Favours+scenery scene, most
+    # of them fire/ground). The refinement stages below (3x3
+    # neighbourhood + inset crops) only polish a peak the cross
+    # already found — measured on synthetic gem icons at offsets
+    # up to the search radius, every full-search hit had a
+    # cross-stage best >= 0.515, while 96% of the owner Favours
+    # scene's unmatched rects score < 0.42 cross. Below the gate
+    # the rect is not a gem; skip the refinement stages.
+    if float(scores.max()) < 0.42:
+        return None
     bx, by = offsets[int(np.argmax(scores.max(axis=1)))]
     extra = [(bx + dx, by + dy) for dy in (-step, 0, step)
              for dx in (-step, 0, step)
@@ -4552,6 +4569,112 @@ def _drop_header_icons(matched, img_height):
         and s["rect"][1] < 0.22 * img_height)]
 
 
+def _slot_origin_pitch(slots):
+    """Median cell pitch (max rect side) of a slot set — one
+    window's slots share a cell size, whatever geometry or
+    footprint (1x1, 2x1 uniques) found them."""
+    sizes = sorted(max(s["rect"][2], s["rect"][3]) for s in slots)
+    return sizes[len(sizes) // 2] if sizes else 0
+
+
+def _slot_pitch_distance(a, b, pitch):
+    """Chebyshev distance between two slot origins, in pitches."""
+    if not pitch:
+        return 0.0
+    return max(abs(a["rect"][0] - b["rect"][0]),
+               abs(a["rect"][1] - b["rect"][1])) / pitch
+
+
+def reward_slot_attached(slot, slots):
+    """True when slot sits on/near the grid formed by slots:
+    overlapping one of them, or within ~3.2 cell pitches
+    (origins) of one — grid neighbours, allowing an empty
+    cell plus snap drift. Bounds cross-pass near-miss
+    promotions to the reward window they corroborate: a
+    promotion detached from every priced slot is scenery,
+    not a missed grid item (Pierre 2026-12-22). Pure."""
+    if not slots:
+        return False
+    pitch = _slot_origin_pitch(list(slots) + [slot])
+    for s in slots:
+        if _rect_overlap(slot["rect"], s["rect"]) > 0.3:
+            return True
+        if _slot_pitch_distance(slot, s, pitch) <= 3.2:
+            return True
+    return False
+
+
+def reward_grid_cluster(slots):
+    """Keep only the reward grid's own slots; drop detached
+    icon matches.
+
+    scan_reward_window searches the whole left screen region,
+    so world scenery can icon-match as an item — Pierre
+    2026-12-22 (video 190cd91d): a scenery match at x=0.05w
+    priced 4.91 div, won the best-pick star and drew far LEFT
+    of the Favours grid (0.24-0.51w), outside the window.
+    One window's matched slots form a single grid cluster
+    (origins within ~3.2 pitches, chained); a detached match
+    is its own cluster.
+
+    Conservative by design — this must never eat a real grid
+    item: with <=2 slots, when no cluster reaches >=3, or
+    when clusters are comparable, everything is kept; and a
+    losing cluster's slot still survives when it sits within
+    ~3.2 pitches of the winning cluster's bounding box (a
+    grid item the pitch estimate split off). Only slots far
+    detached from the grid drop. Pure — unit tested."""
+    slots = list(slots or [])
+    if len(slots) <= 2:
+        return slots
+    pitch = _slot_origin_pitch(slots)
+    if not pitch:
+        return slots
+    parent = list(range(len(slots)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, a in enumerate(slots):
+        for j in range(i + 1, len(slots)):
+            if _slot_pitch_distance(a, slots[j], pitch) <= 3.2:
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[ri] = rj
+    clusters = {}
+    for i, s in enumerate(slots):
+        clusters.setdefault(find(i), []).append(s)
+    if len(clusters) == 1:
+        return slots
+    best = max(clusters.values(),
+               key=lambda cl: (len(cl),
+                               sum(s.get("total") or 0 for s in cl)))
+    if len(best) < 3:
+        return slots
+    bx0 = min(s["rect"][0] for s in best)
+    by0 = min(s["rect"][1] for s in best)
+    bx1 = max(s["rect"][0] + s["rect"][2] for s in best)
+    by1 = max(s["rect"][1] + s["rect"][3] for s in best)
+    keep_ids = {id(s) for s in best}
+    out = []
+    for s in slots:
+        if id(s) in keep_ids:
+            out.append(s)
+            continue
+        x, y, w, h = s["rect"]
+        gap = max(bx0 - (x + w), x - bx1, by0 - (y + h), y - by1, 0)
+        if gap <= 3.2 * pitch:
+            out.append(s)
+        else:
+            print(f"[reward] dropped detached match "
+                  f"{s.get('name')!r} at {s['rect']} "
+                  f"(grid x {bx0}-{bx1}, y {by0}-{by1})")
+    return out
+
+
 def scan_reward_window(img, names, matrix, price_lookup,
                        coarse=None, progress=None,
                        template_meta=None, cancel_event=None,
@@ -4785,6 +4908,9 @@ def scan_reward_window(img, names, matrix, price_lookup,
     # header band, is window chrome — drop it. Grid items
     # (gloves/amulet bottom-left included) share the grid top.
     matched = _drop_header_icons(matched, img.height)
+    # Detached scenery matches (far outside the grid cluster)
+    # must not price, star, or draw — see reward_grid_cluster.
+    matched = reward_grid_cluster(matched)
     found: dict[str, dict] = {}
     for slot in matched:
         entry = found.setdefault(
