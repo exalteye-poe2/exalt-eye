@@ -299,7 +299,7 @@
     <a class="btn btn-download" href="https://github.com/exalteye-poe2/exalt-eye/releases/tag/v0.1-alpha" target="_blank" rel="noopener">Download for Linux — Alpha v0.1</a>
     <a class="btn btn-ghost" href="#alpha">Become a tester</a>
   </div>
-  <p class="dl-note"><strong>Windows</strong> (<code>exalt-eye-windows-exe.zip</code>) &amp; <strong>Linux alpha</strong> (<code>exalt-eye-linux-exe.zip</code>) · Alpha v0.1, hosted on <a href="https://github.com/exalteye-poe2/exalt-eye/releases" target="_blank" rel="noopener">GitHub Releases</a>. <strong>No Python to install</strong> — download, unzip, double-click. Once you&rsquo;re on the exe build, <strong>updates are automatic</strong>: new versions are offered in one click at launch.</p>
+  <p class="dl-note"><strong>Windows</strong> (<code>exalt-eye-windows-exe.zip</code>) &amp; <strong>Linux alpha</strong> (<code>exalt-eye-linux-exe.zip</code>) · Alpha v0.1, hosted on <a href="https://github.com/exalteye-poe2/exalt-eye/releases" target="_blank" rel="noopener">GitHub Releases</a>. <strong>No Python to install</strong> — download, unzip, open the ExaltEye folder, double-click the app inside. Once you&rsquo;re on the exe build, <strong>updates are automatic</strong>: new versions are offered in one click at launch.</p>
 
   <figure style="margin:0">
     <div class="shot-frame" data-zoom><img src="hero-scan.jpg" alt="Path of Exile 2 with Exalt Eye active: price labels on stash and inventory items, with total-worth pills under each panel"></div>
@@ -467,7 +467,7 @@
   <div class="wrap">
     <div class="section-head">
       <h2>Install</h2>
-      <p>Two minutes, once. No Python, no installer — download your OS build below, unzip, and launch the app.</p>
+      <p>Two minutes, once. No Python, no installer — download your OS build below, unzip, open the ExaltEye folder, and launch the app inside.</p>
       <div class="ornament" aria-hidden="true">◆</div>
     </div>
 
@@ -494,9 +494,9 @@
       <div class="install-box">
         <h3>Getting set up</h3>
         <ol class="install-steps">
-          <li><strong>Download and unzip</strong> your OS build from the <a href="https://github.com/exalteye-poe2/exalt-eye/releases/tag/v0.1-alpha" target="_blank" rel="noopener">GitHub release page</a> — <code>exalt-eye-windows-exe.zip</code> on Windows, <code>exalt-eye-linux-exe.zip</code> on Linux — anywhere you like (your Desktop is fine). No Python, no installer.</li>
+          <li><strong>Download and unzip</strong> your OS build from the <a href="https://github.com/exalteye-poe2/exalt-eye/releases/tag/v0.1-alpha" target="_blank" rel="noopener">GitHub release page</a> — <code>exalt-eye-windows-exe.zip</code> on Windows, <code>exalt-eye-linux-exe.zip</code> on Linux — anywhere you like (your Desktop is fine). The zip contains a single <code>ExaltEye</code> folder — everything is inside it. No Python, no installer.</li>
           
-          <li><strong>Launch it:</strong> on Windows, double-click <code>ExaltEye.exe</code> (SmartScreen: <em>More info → Run anyway</em>); on Linux, run <code>./ExaltEye</code> (install your distro&rsquo;s <code>tesseract</code> package first if it isn&rsquo;t there). Leave its console window open while you play — a Desktop shortcut is created for next time.</li>
+          <li><strong>Launch it:</strong> open the <code>ExaltEye</code> folder — on Windows, double-click <code>ExaltEye.exe</code> inside it (SmartScreen: <em>More info → Run anyway</em>); on Linux, run <code>./ExaltEye</code> inside the folder (install your distro&rsquo;s <code>tesseract</code> package first if it isn&rsquo;t there). Leave its console window open while you play — a Desktop shortcut is created for next time.</li>
           <li><strong>Set Path of Exile 2 to Windowed Fullscreen</strong> (Options → Graphics) so the labels can draw over the game.</li>
           <li><strong>Press <kbd>Ctrl</kbd>+<kbd>F</kbd> in game</strong>. The very first scan downloads the item icons, so give it a moment — after that, scans are fast.</li>
         </ol>
@@ -619,13 +619,13 @@
         <summary>Does it run on Linux? What about Heroic Launcher?</summary>
         <div class="answer">
           <p>Yes — there&rsquo;s now a <strong>Linux alpha</strong>: grab <code>exalt-eye-linux-exe.zip</code> from the <a href="https://github.com/exalteye-poe2/exalt-eye/releases/tag/v0.1-alpha" target="_blank" rel="noopener">GitHub release page</a> (the <code>exalt-eye-windows-…</code> zip is the Windows build — don&rsquo;t mix them).</p>
-          <p>The overlay runs <strong>natively on Linux, next to the game</strong> — so PoE2 through <strong>Heroic</strong>, Steam/Proton, Lutris or Wine is fine; just don&rsquo;t run the overlay itself inside Wine. It uses <strong>Tesseract</strong> for OCR and needs an <strong>X11 session</strong> for global hotkeys, screenshots and click-through labels — native Wayland blocks those by design (some setups work via XWayland or compositor screenshot tools, and tester reports are very welcome). Keep the game in Borderless / Windowed Fullscreen on your primary monitor at 100% scaling for the alpha. Full install steps are in the README inside the Linux zip — just unzip and run <code>./ExaltEye</code> (you only need your distro&rsquo;s <code>tesseract</code> package for OCR).</p>
+          <p>The overlay runs <strong>natively on Linux, next to the game</strong> — so PoE2 through <strong>Heroic</strong>, Steam/Proton, Lutris or Wine is fine; just don&rsquo;t run the overlay itself inside Wine. It uses <strong>Tesseract</strong> for OCR and needs an <strong>X11 session</strong> for global hotkeys, screenshots and click-through labels — native Wayland blocks those by design (some setups work via XWayland or compositor screenshot tools, and tester reports are very welcome). Keep the game in Borderless / Windowed Fullscreen on your primary monitor at 100% scaling for the alpha. Full install steps are in the README inside the Linux zip — just unzip, open the <code>ExaltEye</code> folder and run <code>./ExaltEye</code> inside it (you only need your distro&rsquo;s <code>tesseract</code> package for OCR).</p>
         </div>
       </details>
       <details>
         <summary>What do I need to run it?</summary>
         <div class="answer">
-          <p><strong>Windows</strong> (main build) or <strong>Linux</strong> (alpha, X11 session recommended — Heroic/Proton/Wine for the game is fine). <strong>No Python, no installer</strong> — download the exe zip for your OS, unzip, and launch. Linux only needs the <code>tesseract</code> system package for OCR. The <a href="#install">install steps above</a> walk through it in about two minutes, and after that Exalt Eye updates itself.</p>
+          <p><strong>Windows</strong> (main build) or <strong>Linux</strong> (alpha, X11 session recommended — Heroic/Proton/Wine for the game is fine). <strong>No Python, no installer</strong> — download the exe zip for your OS, unzip, open the <code>ExaltEye</code> folder, and launch the app inside. Linux only needs the <code>tesseract</code> system package for OCR. The <a href="#install">install steps above</a> walk through it in about two minutes, and after that Exalt Eye updates itself.</p>
         </div>
       </details>
       <details>
