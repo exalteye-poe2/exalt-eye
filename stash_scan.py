@@ -4686,10 +4686,210 @@ def reward_grid_cluster(slots):
     return out
 
 
+# --------------------------------------------------------------------------
+# Reward pill memory (cross-press stability, Pierre 2026-12-23)
+#
+# A Ritual Favours window priced a DIFFERENT subset of its items
+# on consecutive Ctrl+F presses (his v0.1.2 log: 5/6/6/7/6 of the
+# same 8 priceable items; Mind of the Council, the most valuable,
+# missed in 2 of 5 presses). Prices were not the cause (the
+# sticky index had already removed matched-but-unpriced drops);
+# the matcher itself is the lottery: the animated fire behind the
+# window jitters slot detection per capture (detected slot counts
+# 165/178/171/173/177 on the identical window) and template scores
+# ride along, so each press early-stops after 2 geometries with
+# whichever subset it happened to find.
+#
+# Memory breaks the lottery: a press remembers its priced reward
+# slots (name, rect, unique flag, price). The next reward press,
+# when its fresh matches sit on the SAME grid (same_reward_grid),
+# re-validates each remembered item the fresh scan did NOT find
+# against the new screenshot — the item's own template re-scored
+# at its remembered rect with a small offset search, under the
+# item's own acceptance bar. Survivors merge into the press's
+# results (fresh matches win overlaps), so pills accumulate to
+# the window's full set instead of being re-rolled; an item that
+# no longer scores (bought / window re-rolled) drops out of
+# memory for good. Any press that cannot confirm the same grid
+# discards memory wholesale — when in doubt, the window is
+# treated as a different one. State lives in the overlay (one
+# entry list, in-memory only); scan_reward_window takes it in
+# and returns the updated list + (kept, dropped, fresh) stats.
+# --------------------------------------------------------------------------
+
+_MEMORY_CAP = 64
+
+
+def _memory_footprint(name, template_meta):
+    """Footprint (cols, rows) of a remembered item from its
+    template meta (uniques carry w/h there); (1, 1) otherwise."""
+    for m in template_meta or []:
+        if m.get("name") == name and str(
+                m.get("category", "")).startswith("Unique"):
+            return (m.get("w", 1), m.get("h", 1))
+    return (1, 1)
+
+
+def same_reward_grid(fresh_slots, memory):
+    """True when this press's fresh matched slots sit on the
+    remembered reward grid: comparable cell scale (median pitch
+    within 25%) and at least half of the fresh slots attached to
+    a remembered slot (reward_slot_attached: overlap or within
+    ~3.2 pitches). A different window elsewhere on screen fails;
+    fewer than 2 fresh slots cannot establish a grid at all, so
+    doubt resolves to False (caller discards memory). Pure."""
+    if not memory or not fresh_slots or len(fresh_slots) < 2:
+        return False
+    mem_slots = [{"rect": tuple(e["rect"])} for e in memory]
+    p_new = _slot_origin_pitch(fresh_slots)
+    p_old = _slot_origin_pitch(mem_slots)
+    if not p_new or not p_old:
+        return False
+    if abs(p_new - p_old) > 0.25 * max(p_new, p_old):
+        return False
+    on = sum(1 for s in fresh_slots
+             if reward_slot_attached(s, mem_slots))
+    return on * 2 >= len(fresh_slots)
+
+
+def _memory_offsets(img):
+    """Small local search offsets (px at 1440p, scaled) for
+    re-scoring a remembered rect on a new capture: detection
+    jitter between presses is a few px, and some icons have a
+    score cliff within ~6px of the true origin (Omen of
+    Resurgence: 0.88 at the origin, 0.19 six px lower)."""
+    s = img.height / 1440.0
+    raw = [(0, 0), (2, 0), (-2, 0), (0, 2), (0, -2),
+           (4, 0), (-4, 0), (0, 4), (0, -4),
+           (3, 3), (3, -3), (-3, 3), (-3, -3)]
+    out = []
+    for dx, dy in raw:
+        o = (int(round(dx * s)), int(round(dy * s)))
+        if o not in out:
+            out.append(o)
+    return out
+
+
+def _validate_memory_entry(img, entry, names, matrix, template_meta):
+    """Re-score one remembered item on the new screenshot.
+
+    Returns (rect, score) at the best nearby offset clearing the
+    item's own acceptance bar, or None when the item no longer
+    reads as itself (bought, window re-rolled, different scene).
+    Bars mirror the fresh reward pass exactly: uniques via
+    unique_accepts (1x1 uniques via the reward 1x1 flat bar in
+    _scan_cells), generic 1x1 via MATCH_THRESHOLD (Forgemarks
+    0.68, their second-pass bar), uncut gems via the dedicated
+    gem matcher (it re-reads the level, so a different-level gem
+    fails by name). An unoccupied rect (empty navy where the
+    item sat) fails before any scoring. Pure-ish (reads img)."""
+    name = entry["name"]
+    x, y, w, h = (int(v) for v in entry["rect"])
+    if w < 8 or h < 8:
+        return None
+    if not _cell_occupied(img.crop((x, y, x + w, y + h))):
+        return None
+    if name.startswith("Uncut "):
+        gem = match_uncut_gem(img, (x, y, w, h))
+        if gem is not None and gem[0] == name:
+            return gem[2], gem[1]
+        return None
+    width, height = img.size
+    rects = []
+    for dx, dy in _memory_offsets(img):
+        nx = min(max(0, x + dx), max(0, width - w))
+        ny = min(max(0, y + dy), max(0, height - h))
+        r = (nx, ny, w, h)
+        if r not in rects:
+            rects.append(r)
+    crops = [img.crop((r[0], r[1], r[0] + w, r[1] + h))
+             for r in rects]
+    if entry.get("unique"):
+        fp = _memory_footprint(name, template_meta)
+        best = None
+        for r, res in zip(rects, _unique_best_batch(
+                crops, names, template_meta, fp)):
+            if res is None or res[0] != name:
+                continue
+            _n, score, second = res
+            if fp == (1, 1):
+                # Reward 1x1 acceptance in _scan_cells is the
+                # flat multi bar (no tiers, no cell relaxation).
+                ok = (score >= UNIQUE_MULTI_MATCH_THRESHOLD
+                      and score - second
+                      >= UNIQUE_MULTI_MATCH_MARGIN)
+            else:
+                ok = unique_accepts(fp, score, score - second,
+                                    w / fp[0])
+            if ok and _slot_bg_fraction(img, r) >= 0.20 \
+                    and (best is None or score > best[1]):
+                best = (r, score)
+        return best
+    idx = next((i for i, n in enumerate(names) if n == name), None)
+    if idx is None or matrix is None:
+        return None
+    bar = MATCH_THRESHOLD
+    for m in template_meta or []:
+        if m.get("name") == name:
+            if m.get("category") == "Forgemarks":
+                bar = 0.68
+            break
+    best = None
+    for r, crop in zip(rects, crops):
+        variants = _cell_crops(crop)
+        if not variants:
+            continue
+        score = max(float(matrix[idx] @ _to_vector(v))
+                    for v in variants)
+        if score >= bar and (best is None or score > best[1]):
+            best = (r, score)
+    return best
+
+
+def merge_memory_slots(img, matched, memory, names, matrix,
+                       price_lookup, template_meta=None):
+    """Re-validate remembered reward slots the fresh scan missed
+    and build the slot dicts to merge into `matched`.
+
+    Fresh matches win: a remembered rect already covered by a
+    fresh slot (overlap > 0.3) is neither kept nor dropped — the
+    fresh slot refreshes it. Survivors are priced at the CURRENT
+    price_lookup value; a survivor with no current price is
+    dropped (it cannot draw a pill). Returns (kept, dropped):
+    kept slot dicts (flagged "memory": True; count/total are
+    placeholders — scan_reward_window's count step recomputes
+    them with every other slot's), dropped = memory entries
+    removed for good. Pure-ish (reads img)."""
+    kept, dropped = [], 0
+    fresh_rects = [s["rect"] for s in matched]
+    for entry in memory or []:
+        rect = tuple(entry["rect"])
+        if any(_rect_overlap(rect, r) > 0.3 for r in fresh_rects):
+            continue
+        got = _validate_memory_entry(img, entry, names, matrix,
+                                     template_meta)
+        if got is None:
+            dropped += 1
+            continue
+        unit = price_lookup(entry["name"])
+        if unit is None:
+            dropped += 1
+            continue
+        vrect, score = got
+        kept.append({"rect": vrect, "name": entry["name"],
+                     "count": 1, "unit_value": unit,
+                     "total": unit, "score": score,
+                     "inferred": False,
+                     "unique": bool(entry.get("unique")),
+                     "memory": True})
+    return kept, dropped
+
+
 def scan_reward_window(img, names, matrix, price_lookup,
                        coarse=None, progress=None,
                        template_meta=None, cancel_event=None,
-                       time_budget: float = 4.0) -> dict:
+                       time_budget: float = 4.0,
+                       memory=None) -> dict:
     """Icon-match any mechanic reward window.
 
     Same pipeline as the stash scan (navy slot detection, template
@@ -4703,9 +4903,20 @@ def scan_reward_window(img, names, matrix, price_lookup,
     Unique rewards match over their footprint; rare gear stays
     unrecognized (base art only) — Ctrl+E prices those. Returns the scan_slots result shape;
     slots carry rects for price labels.
+
+    `memory` is the previous reward press's priced slots (see
+    the pill-memory section above): when this press's fresh
+    matches sit on the same grid, remembered items the fresh
+    scan missed are re-validated on this screenshot and merged
+    in. The result carries the updated "memory" list (this
+    press's priced slots, or [] when the grid could not be
+    confirmed — memory discarded) and "memory_stats"
+    (kept, dropped, fresh) for the caller's log line.
     """
     empty = {"matches": [], "unmatched_cells": 0, "occupied_cells": 0,
-             "slots": [], "unrecognized_rects": [], "total_value": 0.0}
+             "slots": [], "unrecognized_rects": [], "total_value": 0.0,
+             "memory": [],
+             "memory_stats": (0, len(memory) if memory else 0, 0)}
     matched, occupied_rects = [], []
     tried_rects: list = []
     _geo_records: list = []  # near-misses per geometry (agreement)
@@ -4890,6 +5101,21 @@ def scan_reward_window(img, names, matrix, price_lookup,
                 if not any(_rect_overlap(_slot["rect"], m["rect"])
                            > 0.3 for m in matched):
                     matched.append(_slot)
+    # Pill memory: on the same grid, re-validate the previous
+    # press's priced items this press's geometries missed and
+    # merge the survivors BEFORE count reading, so they flow
+    # through counts / header-drop / cluster filtering exactly
+    # like fresh slots. A grid that cannot be confirmed discards
+    # memory wholesale (dropped = its whole size).
+    _mem_dropped = 0
+    if memory:
+        if same_reward_grid(matched, memory):
+            _kept, _mem_dropped = merge_memory_slots(
+                img, matched, memory, names, matrix, price_lookup,
+                template_meta=template_meta)
+            matched.extend(_kept)
+        else:
+            _mem_dropped = len(memory)
     if matched:
         # Only stackables get count reading (uniques/gems/tablets
         # are count 1 by definition — see _needs_count).
@@ -4936,6 +5162,21 @@ def scan_reward_window(img, names, matrix, price_lookup,
     unrecognized = [r for r in occupied_rects
                     if not any(_rect_overlap(r, s["rect"]) > 0.3
                                for s in matched)]
+    # Updated pill memory: this press's priced slots (fresh +
+    # re-validated) become the next press's memory. Unpriced
+    # slots are not remembered — memory exists to restore pills.
+    _mem_out = [{"name": s["name"], "rect": tuple(s["rect"]),
+                 "unique": bool(s.get("unique")),
+                 "score": s["score"],
+                 "unit_value": s["unit_value"]}
+                for s in matched
+                if s["unit_value"] is not None][:_MEMORY_CAP]
+    _mem_stats = (
+        sum(1 for s in matched if s.get("memory")
+            and s["unit_value"] is not None),
+        _mem_dropped,
+        sum(1 for s in matched if not s.get("memory")
+            and s["unit_value"] is not None))
     return {"matches": matches,
             "unmatched_cells": len(unrecognized),
             "occupied_cells": len(occupied_rects),
@@ -4943,6 +5184,8 @@ def scan_reward_window(img, names, matrix, price_lookup,
                             for r in recs],
             "slots": matched,
             "unrecognized_rects": unrecognized,
+            "memory": _mem_out,
+            "memory_stats": _mem_stats,
             "total_value": sum(m["total"] for m in matches)}
 
 
