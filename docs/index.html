@@ -299,7 +299,7 @@
     <a class="btn btn-download" href="https://github.com/exalteye-poe2/exalt-eye/releases/tag/v0.1-alpha" target="_blank" rel="noopener">Download for Linux — Alpha v0.1</a>
     <a class="btn btn-ghost" href="#alpha">Become a tester</a>
   </div>
-  <p class="dl-note"><strong>Windows</strong> (<code>exalt-eye-windows-v0.1-alpha.zip</code>) &amp; <strong>Linux alpha</strong> (<code>exalt-eye-linux-v0.1-alpha.zip</code>) · Alpha v0.1, hosted on <a href="https://github.com/exalteye-poe2/exalt-eye/releases" target="_blank" rel="noopener">GitHub Releases</a>. Python is required for now — <a href="#install">install steps are below</a>. New alpha builds land on GitHub, so grab a fresh copy if yours is more than a few days old.</p>
+  <p class="dl-note"><strong>Windows</strong> (<code>exalt-eye-windows-exe.zip</code>) &amp; <strong>Linux alpha</strong> (<code>exalt-eye-linux-exe.zip</code>) · Alpha v0.1, hosted on <a href="https://github.com/exalteye-poe2/exalt-eye/releases" target="_blank" rel="noopener">GitHub Releases</a>. <strong>No Python to install</strong> — download, unzip, double-click. Once you&rsquo;re on the exe build, <strong>updates are automatic</strong>: new versions are offered in one click at launch.</p>
 
   <figure style="margin:0">
     <div class="shot-frame" data-zoom><img src="hero-scan.jpg" alt="Path of Exile 2 with Exalt Eye active: price labels on stash and inventory items, with total-worth pills under each panel"></div>
@@ -345,9 +345,9 @@
         <p>The same Ctrl+F auto-detects the window — Ritual, Expedition, and other reward windows get the same treatment — every choice priced, and the <strong>best pick starred ★</strong> so you never leave currency on the table.</p>
       </article>
       <article class="feature">
-        <div class="keys"><kbd>Ctrl</kbd>+<kbd>E</kbd></div>
-        <h3>Hover price check</h3>
-        <p>Point at an item and price-check it properly: <strong>poe.ninja</strong> values, plus live listings from the <strong>official trade API</strong> for rare gear where rolls matter.</p>
+        <div class="keys"><kbd>Auto</kbd></div>
+        <h3>Automatic updates</h3>
+        <p>Exalt Eye checks for a new version once per launch and <strong>updates itself in one click</strong> — settings, icons and loot session are kept. No Python, no installers, nothing to babysit.</p>
       </article>
       <article class="feature">
         <div class="keys"><kbd>F4</kbd></div>
@@ -400,7 +400,6 @@
       <thead><tr><th>Key</th><th>What it does</th></tr></thead>
       <tbody>
         <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td><strong>Smart scan</strong> — auto-detects stash + inventory (labels + total pills) vs reward window (Ritual / Expedition / etc., best pick starred ★)</td></tr>
-        <tr><td><kbd>Ctrl</kbd>+<kbd>E</kbd></td><td><strong>Price check</strong> the item under your cursor (poe.ninja + trade API for rares)</td></tr>
         <tr><td><kbd>F3</kbd></td><td><strong>Keybind editor</strong> — click an action, press your combo, done</td></tr>
         <tr><td><kbd>F4</kbd></td><td><strong>Currency exchange helper</strong> — rates and best things to sell</td></tr>
         <tr><td><kbd>F6</kbd></td><td><strong>Currency panel</strong> — currency + fragments by value</td></tr>
@@ -468,7 +467,7 @@
   <div class="wrap">
     <div class="section-head">
       <h2>Install</h2>
-      <p>Five minutes, once. Pick your OS below — Windows launches with <code>run.bat</code>, Linux with <code>./run.sh</code>.</p>
+      <p>Two minutes, once. No Python, no installer — download your OS build below, unzip, and launch the app.</p>
       <div class="ornament" aria-hidden="true">◆</div>
     </div>
 
@@ -478,13 +477,13 @@
         <tbody>
           <tr>
             <td><strong>Windows</strong></td>
-            <td><code>exalt-eye-windows-v0.1-alpha.zip</code></td>
-            <td>The original/main build. Windows OCR, launch with <code>run.bat</code>.</td>
+            <td><code>exalt-eye-windows-exe.zip</code></td>
+            <td>The original/main build. Windows OCR, launch by double-clicking <code>ExaltEye.exe</code>. SmartScreen may ask for <em>More info → Run anyway</em> on first run (the exe is unsigned).</td>
           </tr>
           <tr>
             <td><strong>Linux</strong></td>
-            <td><code>exalt-eye-linux-v0.1-alpha.zip</code></td>
-            <td>Linux alpha. Tesseract OCR, launch with <code>./run.sh</code> (first launch installs what's needed). X11 session recommended; Heroic/Proton/Wine for the game is fine (see FAQ).</td>
+            <td><code>exalt-eye-linux-exe.zip</code></td>
+            <td>Linux alpha. Tesseract OCR (system package), launch with <code>./ExaltEye</code>. X11 session recommended; Heroic/Proton/Wine for the game is fine (see FAQ).</td>
           </tr>
         </tbody>
       </table>
@@ -495,10 +494,9 @@
       <div class="install-box">
         <h3>Getting set up</h3>
         <ol class="install-steps">
-          <li><strong>Install Python</strong> from <a href="https://www.python.org" target="_blank" rel="noopener">python.org</a> — and on the first installer screen, tick <strong>&ldquo;Add python.exe to PATH&rdquo;</strong> before clicking Install.</li>
-          <li><strong>Download and unzip</strong> your OS build from the <a href="https://github.com/exalteye-poe2/exalt-eye/releases/tag/v0.1-alpha" target="_blank" rel="noopener">GitHub release page</a> — <code>exalt-eye-windows-v0.1-alpha.zip</code> on Windows, <code>exalt-eye-linux-v0.1-alpha.zip</code> on Linux — anywhere you like (your Desktop is fine).</li>
+          <li><strong>Download and unzip</strong> your OS build from the <a href="https://github.com/exalteye-poe2/exalt-eye/releases/tag/v0.1-alpha" target="_blank" rel="noopener">GitHub release page</a> — <code>exalt-eye-windows-exe.zip</code> on Windows, <code>exalt-eye-linux-exe.zip</code> on Linux — anywhere you like (your Desktop is fine). No Python, no installer.</li>
           
-          <li><strong>Launch it:</strong> on Windows, double-click <code>run.bat</code>; on Linux, run <code>./run.sh</code>. The first launch installs everything it needs by itself — give it about a minute. Leave its console window open while you play.</li>
+          <li><strong>Launch it:</strong> on Windows, double-click <code>ExaltEye.exe</code> (SmartScreen: <em>More info → Run anyway</em>); on Linux, run <code>./ExaltEye</code> (install your distro&rsquo;s <code>tesseract</code> package first if it isn&rsquo;t there). Leave its console window open while you play — a Desktop shortcut is created for next time.</li>
           <li><strong>Set Path of Exile 2 to Windowed Fullscreen</strong> (Options → Graphics) so the labels can draw over the game.</li>
           <li><strong>Press <kbd>Ctrl</kbd>+<kbd>F</kbd> in game</strong>. The very first scan downloads the item icons, so give it a moment — after that, scans are fast.</li>
         </ol>
@@ -509,9 +507,9 @@
         <ul>
           <li><strong>Scans take a moment.</strong> Stash + inventory lands in about a second (see the demo above); bigger reward windows can take longer. That&rsquo;s alpha performance, not a freeze — speed optimization is ongoing, while keeping the one-read-per-key-press model GGG&rsquo;s policy requires. For scale, <strong>Exiled Exchange 2 (EE2)</strong> takes a moment to price-check <strong>one item</strong> with <kbd>Ctrl</kbd>+<kbd>D</kbd>; Exalt Eye is doing that job across the <strong>whole stash and inventory, or an entire reward window</strong>, in one press. Continuously recording the game to feel instant would break their TOS, so Exalt Eye won&rsquo;t do it.</li>
           <li><strong>Tested on 3440×1440 ultrawide.</strong> Other resolutions and UI scales are untested — labels may land in the wrong place. A screenshot of it happening is exactly what the alpha needs.</li>
-          <li><strong>Ctrl+F skips rare gear</strong> in scans, since a rare&rsquo;s value is in its rolls. Hover it and press <kbd>Ctrl</kbd>+<kbd>E</kbd> for a real, roll-aware value.</li>
+          <li><strong>Ctrl+F skips rare gear</strong> in scans, since a rare&rsquo;s value is in its rolls. For a roll-aware price on a single rare, that&rsquo;s Exiled Exchange 2&rsquo;s job (<kbd>Ctrl</kbd>+<kbd>D</kbd>) — Exalt Eye deliberately focuses on whole-window pricing.</li>
           <li><strong>Prices refresh about hourly</strong> — that&rsquo;s how often poe.ninja updates upstream, so labels are estimates, not live quotes.</li>
-          <li><strong>Python is required for now.</strong> A single-file download with nothing to install is on the roadmap once the alpha settles.</li>
+          <li><strong>Windows SmartScreen warning on first run.</strong> The exe is unsigned (alpha budget), so Windows may say it protected your PC — click <em>More info → Run anyway</em>. The full source is public on GitHub if you&rsquo;d rather look first.</li>
         </ul>
         <p>Hit something not on this list? <a href="mailto:exalteye@muse.ai?subject=Exalt%20Eye%20%E2%80%94%20bug%20report%20%2F%20feedback">Email a bug report</a> with a screenshot and your resolution.</p>
       </div>
@@ -554,7 +552,7 @@
         <a class="btn btn-ghost" href="mailto:exalteye@muse.ai?subject=Exalt%20Eye%20%E2%80%94%20bug%20report%20%2F%20feedback&amp;body=Screenshot%3A%20please%20attach%20one%20showing%20the%20bug%0AResolution%20%26%20UI%20scale%3A%20%0AKey%20pressed%3A%20%0AWhat%20happened%20%2F%20what%20I%20expected%3A%20%0AReview%20or%20idea%3A%20">Email a bug report</a>
         <a class="btn btn-ghost" href="https://discord.gg/ZeUa2gASB" target="_blank" rel="noopener">Join the Discord</a>
         <a class="btn btn-ghost" href="https://github.com/exalteye-poe2/exalt-eye" target="_blank" rel="noopener">View on GitHub</a>
-        <p class="dl-note"><strong>Windows</strong> &amp; <strong>Linux alpha</strong> builds · Alpha v0.1 · Python required for now (<a href="#install">install steps</a>) · hosted on <a href="https://github.com/exalteye-poe2/exalt-eye/releases" target="_blank" rel="noopener">GitHub Releases</a></p>
+        <p class="dl-note"><strong>Windows</strong> &amp; <strong>Linux alpha</strong> builds · Alpha v0.1 · No Python needed (<a href="#install">install steps</a>) · hosted on <a href="https://github.com/exalteye-poe2/exalt-eye/releases" target="_blank" rel="noopener">GitHub Releases</a></p>
         <p class="support-line">Support &amp; feedback: <a href="mailto:exalteye@muse.ai">exalteye@muse.ai</a> or join the <a href="https://discord.gg/ZeUa2gASB" target="_blank" rel="noopener">Exalt Eye Discord</a> — send bug screenshots, your resolution and UI scale, what happened, plus reviews and ideas.</p>
         <div class="l-note">
           <img class="l-avatar" src="assets/l-avatar.webp" alt="L — chibi-style character with spiky black hair crouched on a chair" width="76" height="76" loading="lazy">
@@ -589,13 +587,13 @@
         <summary>How accurate and fresh are the prices?</summary>
         <div class="answer">
           <p>Prices come from <strong>poe.ninja</strong>, whose Path of Exile 2 data refreshes roughly <strong>hourly</strong> upstream — polling faster can&rsquo;t beat that. Exalt Eye caches for at most 5 minutes, shows the age of its prices in its panels, and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> forces a refresh.</p>
-          <p>Treat labels as <strong>estimates</strong> for spotting value fast. For a truly live price on one item, <kbd>Ctrl</kbd>+<kbd>E</kbd> checks current trade listings in real time.</p>
+          <p>Treat labels as <strong>estimates</strong> for spotting value fast. For a truly live, roll-aware price on one item, that&rsquo;s what Exiled Exchange 2&rsquo;s <kbd>Ctrl</kbd>+<kbd>D</kbd> is for — Exalt Eye focuses on whole-window pricing.</p>
         </div>
       </details>
       <details>
         <summary>Why don&rsquo;t rare items get a label in scans?</summary>
         <div class="answer">
-          <p>A rare&rsquo;s value lives in its rolls, not its icon — so scans deliberately don&rsquo;t guess. <strong>Uniques</strong> are labeled at their floor price, and for rares, hover the item and press <kbd>Ctrl</kbd>+<kbd>E</kbd> for a roll-aware price check against live trade listings.</p>
+          <p>A rare&rsquo;s value lives in its rolls, not its icon — so scans deliberately don&rsquo;t guess. <strong>Uniques</strong> are labeled at their floor price, and for a roll-aware price on a single rare, Exiled Exchange 2 (<kbd>Ctrl</kbd>+<kbd>D</kbd>) is the right tool — Exalt Eye deliberately doesn&rsquo;t guess at rolls.</p>
         </div>
       </details>
       <details>
@@ -620,14 +618,14 @@
       <details>
         <summary>Does it run on Linux? What about Heroic Launcher?</summary>
         <div class="answer">
-          <p>Yes — there&rsquo;s now a <strong>Linux alpha</strong>: grab <code>exalt-eye-linux-v0.1-alpha.zip</code> from the <a href="https://github.com/exalteye-poe2/exalt-eye/releases/tag/v0.1-alpha" target="_blank" rel="noopener">GitHub release page</a> (the <code>exalt-eye-windows-…</code> zip is the Windows build — don&rsquo;t mix them).</p>
-          <p>The overlay runs <strong>natively on Linux, next to the game</strong> — so PoE2 through <strong>Heroic</strong>, Steam/Proton, Lutris or Wine is fine; just don&rsquo;t run the overlay itself inside Wine. It uses <strong>Tesseract</strong> for OCR and needs an <strong>X11 session</strong> for global hotkeys, screenshots and click-through labels — native Wayland blocks those by design (some setups work via XWayland or compositor screenshot tools, and tester reports are very welcome). Keep the game in Borderless / Windowed Fullscreen on your primary monitor at 100% scaling for the alpha. Full install steps are in the README inside the Linux zip — <code>./run.sh</code> installs what it needs on first launch.</p>
+          <p>Yes — there&rsquo;s now a <strong>Linux alpha</strong>: grab <code>exalt-eye-linux-exe.zip</code> from the <a href="https://github.com/exalteye-poe2/exalt-eye/releases/tag/v0.1-alpha" target="_blank" rel="noopener">GitHub release page</a> (the <code>exalt-eye-windows-…</code> zip is the Windows build — don&rsquo;t mix them).</p>
+          <p>The overlay runs <strong>natively on Linux, next to the game</strong> — so PoE2 through <strong>Heroic</strong>, Steam/Proton, Lutris or Wine is fine; just don&rsquo;t run the overlay itself inside Wine. It uses <strong>Tesseract</strong> for OCR and needs an <strong>X11 session</strong> for global hotkeys, screenshots and click-through labels — native Wayland blocks those by design (some setups work via XWayland or compositor screenshot tools, and tester reports are very welcome). Keep the game in Borderless / Windowed Fullscreen on your primary monitor at 100% scaling for the alpha. Full install steps are in the README inside the Linux zip — just unzip and run <code>./ExaltEye</code> (you only need your distro&rsquo;s <code>tesseract</code> package for OCR).</p>
         </div>
       </details>
       <details>
         <summary>What do I need to run it?</summary>
         <div class="answer">
-          <p><strong>Windows</strong> (main build) or <strong>Linux</strong> (alpha, X11 session recommended — Heroic/Proton/Wine for the game is fine), and for now <strong>Python</strong> on both. The <a href="#install">install steps above</a> and the README in your OS zip walk through it in about five minutes. A single-file download with no Python needed is on the roadmap once the alpha settles.</p>
+          <p><strong>Windows</strong> (main build) or <strong>Linux</strong> (alpha, X11 session recommended — Heroic/Proton/Wine for the game is fine). <strong>No Python, no installer</strong> — download the exe zip for your OS, unzip, and launch. Linux only needs the <code>tesseract</code> system package for OCR. The <a href="#install">install steps above</a> walk through it in about two minutes, and after that Exalt Eye updates itself.</p>
         </div>
       </details>
       <details>
