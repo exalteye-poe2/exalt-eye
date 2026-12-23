@@ -445,15 +445,36 @@ def consensus_printed_matches(variant_matches, img_width=None):
     # row (legit adjacent duplicates sit a full pitch apart,
     # >=2.2 heights); keep more votes, tie -> lower centre
     # (the text-line sighting, pills align with the text).
+    # Lone/small panel extension (Pierre 2026-12-23, Unique
+    # Collection tab): the probe and full-screen pipelines
+    # sighted the SAME card header ("Beira's Anguish") at
+    # unrelated heights (~129px and ~48px apart across two
+    # runs, one centre stable at the true header) and both
+    # survived — the card drew a starred AND a plain pill.
+    # A collection card is a single item (count 1, no list
+    # geometry), so in a <4-winner panel same name + count 1
+    # at near-identical X is one item sighted twice.
+    # Quantity rows (count >=2) are exempt: twin sightings
+    # plus a true duplicate a pitch apart are legit there
+    # (test_v12 twin rows), and >=4-winner panels keep the
+    # pitch rule above only, so identical rewards on
+    # separate Runeshape rows still pill twice (video
+    # 4ca617).
+    lone_panel = len(winners) < 4
     deduped = []
     for m in sorted(winners, key=lambda m: (
             m["rect"][1] + m["rect"][3] / 2)):
         cy = m["rect"][1] + m["rect"][3] / 2
+        cx = m["rect"][0] + m["rect"][2] / 2
         dup = next((o for o in deduped
                     if o["name"] == m["name"]
                     and o["count"] == m["count"]
-                    and abs(cy - (o["rect"][1] + o["rect"][3] / 2))
-                    <= 1.8 * min(o["rect"][3], m["rect"][3])), None)
+                    and (abs(cy - (o["rect"][1] + o["rect"][3] / 2))
+                         <= 1.8 * min(o["rect"][3], m["rect"][3])
+                         or (lone_panel and m["count"] == 1
+                             and abs(cx - (o["rect"][0]
+                                           + o["rect"][2] / 2))
+                             <= 160.0))), None)
         if dup is None:
             deduped.append(m)
         elif m["votes"] > dup["votes"] or (

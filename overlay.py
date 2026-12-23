@@ -1,11 +1,8 @@
-"""Exalt Eye — PoE2 price overlay: price check + currency/expedition/ritual/abyss/
+"""Exalt Eye — PoE2 price overlay: currency/expedition/ritual/abyss/
 breach panels + session loot tracker + one-shot screen scan, in one
 always-on-top window.
 
 How it works:
-- Price check: you press ONE hotkey while hovering an item. The app sends
-  Ctrl+C (the game's own copy-item shortcut), reads the clipboard text,
-  and prices it via poe.ninja + the official trade API.
 - Smart scan (Ctrl+F): ONE screenshot. Cheap probes decide
   stash+inventory vs reward/printed window; the other pass runs
   as fallback on the SAME screenshot if the first finds nothing.
@@ -26,18 +23,19 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 import time
 import tkinter as tk
-import webbrowser
 from pathlib import Path
 
 from platform_linux import (GlobalClickWatcher, PynputHotkeyBackend,
-                            make_click_through, read_clipboard,
-                            session_type)
+                            make_click_through, session_type)
 
-# Global hotkeys + sending Ctrl+C (pynput, X11/XWayland).
+# Global hotkeys (pynput, X11/XWayland).
 hotkey_backend = PynputHotkeyBackend()
 
-from item_parser import parse_item
-from price_sources import (NinjaClient, RateLimited, TradeClient,
+from update_check import VERSION as _APP_VERSION
+from update_check import check_async_info as _check_update_async_info
+from desktop_shortcut import ensure_async as _ensure_shortcut_async
+import updater as _updater
+from price_sources import (NinjaClient, TradeClient,
                            TradeUnavailable, format_price, format_total_price,
                            price_age_text)
 from screen_scan import ScanUnavailable, build_name_index, capture_origin, \
@@ -54,16 +52,20 @@ from stash_scan import (DEBUG_PATH, INVENTORY_GEOMETRY, INVENTORY_REGION,
                         detect_inventory_slots, detect_slots,
                         ensure_icons, grid_from_config,
                         load_templates_with_meta, prewarm_uniques,
+                        reward_slot_attached,
                         scan_inventory, scan_reward_window, scan_slots,
                         scan_stash)
 
-APP_DIR = Path(__file__).parent
+# Frozen (PyInstaller) builds: data files (config.json, icons/)
+# live next to the executable, not inside the bundle. Plain
+# `python overlay.py` runs keep the historical source-dir path.
+APP_DIR = (Path(sys.executable).parent if getattr(sys, "frozen", False)
+           else Path(__file__).parent)
 CONFIG_PATH = APP_DIR / "config.json"
 LOOT_PATH = APP_DIR / "loot_session.json"
 
 DEFAULT_CONFIG = {
     "league": "Conquerors of Wraeclast",
-    "hotkey_price_check": "ctrl+e",
     "hotkey_scan": "ctrl+f",
     "hotkey_currency": "f6",
     "hotkey_expedition": "f7",
@@ -80,8 +82,6 @@ DEFAULT_CONFIG = {
     # F3: free next to EE2's F5=/hideout, F9=/exit and this app's
     # F4/F6-F11 panels. Opens the keybind editor.
     "hotkey_settings": "f3",
-    "poesessid": "",
-    "roll_fraction": 0.85,
     # poe.ninja PoE2 data refreshes ~hourly upstream, CDN cache
     # ~5-10 min (ETag) — background revalidation every 2 min +
     # stale-while-revalidate on scan catch the hourly update
@@ -109,6 +109,12 @@ DEFAULT_CONFIG = {
     "hide_on_click": True,
     "label_timeout_enabled": False,
     "label_timeout_seconds": 0,  # used only if label_timeout_enabled
+    # First frozen launch drops a Desktop shortcut to the exe
+    # (desktop_shortcut.py). Once-only: this flag is set after
+    # creation and never cleared by the app — if the user deletes
+    # the shortcut it stays deleted (remove the flag by hand to
+    # get it back).
+    "desktop_shortcut_created": False,
 }
 
 
@@ -122,6 +128,7 @@ def load_config() -> dict:
     else:
         CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     cfg.pop("hotkey_stash_scan", None)  # legacy Alt+F, removed
+    cfg.pop("hotkey_price_check", None)  # Ctrl+E price check, removed
     return cfg
 
 
@@ -131,7 +138,6 @@ def load_config() -> dict:
 
 # (config key, label shown in the editor). Order = editor order.
 HOTKEY_ACTIONS = (
-    ("hotkey_price_check", "Price check (hover item)"),
     ("hotkey_scan", "Smart scan (stash / reward / printed)"),
     ("hotkey_exchange", "Currency exchange helper"),
     ("hotkey_currency", "Currency panel"),
@@ -231,8 +237,7 @@ def hotkey_warnings(combo: str, config_key: str = "") -> list:
         warns.append("Ctrl+D is Exiled Exchange 2's price check "
                      "by default.")
     if combo == "ctrl+c":
-        warns.append("Ctrl+C is the game's copy-item shortcut; "
-                     "binding it here will fight price check.")
+        warns.append("Ctrl+C is the game's copy-item shortcut.")
     if combo == "alt+f4":
         warns.append("Alt+F4 closes the focused window.")
     if combo.startswith("win+"):
@@ -349,6 +354,20 @@ def save_hotkeys(hotkeys: dict, path=None) -> None:
                     encoding="utf-8")
 
 
+def save_config_value(key: str, value, path=None) -> None:
+    """Persist one key into config.json, preserving other settings."""
+    path = Path(path) if path else CONFIG_PATH
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            data = {}
+    except (OSError, json.JSONDecodeError):
+        data = {}
+    data[key] = value
+    path.write_text(json.dumps(data, indent=2) + "\n",
+                    encoding="utf-8")
+
+
 # --------------------------------------------------------------------------
 # Auto-hide for Ctrl+F results (labels + panel)
 # --------------------------------------------------------------------------
@@ -388,7 +407,7 @@ def should_hide_on_click(now: float, armed_at, x: int, y: int,
     No hide when not armed, during the grace period after showing
     (the click that opened the stash tab / reward window must not
     instantly clear the results), or when the click lands inside the
-    panel itself (Open trade search / Close / drag keep working)."""
+    panel itself (panel buttons / Close / drag keep working)."""
     if armed_at is None or now - armed_at < grace:
         return False
     if panel_bounds is not None:
@@ -456,13 +475,92 @@ def clamp_pill_left(left, width, screen_width, margin=2):
 
 
 def pill_bound_shift(pill_right, bound):
-    """Leftward shift so a pill ends at or before `bound` (the
-    Essence panel's right edge — pills fully inside the window,
-    Pierre 2026-12-22). 0 when unbounded or already inside.
-    Pure."""
+    """Leftward shift so a pill ends at or before `bound`.
+    0 when unbounded or already inside. Pure.
+
+    No printed slot sets a bound anymore: the Essence panel
+    bound (longest line right + 48*s, Pierre 2026-12-22
+    image-712e6d68) dragged pills back over the row icon and
+    text ends and was removed the same evening
+    (image-9516dc3c — see _printed_panel_right). The mechanism
+    stays for any future spec that carries one."""
     if not bound:
         return 0
     return max(0, pill_right - bound)
+
+
+# Glyph widths (px) for the printed-pill font (Segoe UI
+# bold 13pt at capture scale 1.0), used to estimate a
+# printed pill's drawn width before Tk exists to measure
+# it. Calibrated generously against the widths the
+# panel-right draw test simulates ("11 ex" 55, "0.79 ex"
+# 62, "★ 1.4 chaos" 105) and the real "★ 1.0 chaos" pill
+# Pierre measured at ~112px on his 3440x1440 Runeshape
+# screenshot (2026-12-23). Overestimating is the safe
+# direction: it only moves a printed column further
+# right; underestimating lets a pill cover row text.
+_PILL_GLYPH_W = {"★": 17.0, " ": 5.5, ".": 5.5, "·": 5.5,
+                 "e": 9.5, "x": 8.5, "c": 8.5, "h": 9.5,
+                 "a": 8.5, "o": 9.5, "s": 7.5, "d": 9.5,
+                 "i": 4.5, "v": 8.5, "<": 9.5, ">": 9.5}
+
+
+def printed_pill_width(text, s=1.0):
+    """Estimated drawn width (px, padding included) of a
+    printed-list pill at capture scale s. The draw scales
+    the pill font by capture height clamped to [0.6, 1.0]
+    (1440p = 1.0); the estimate scales the same way.
+    Pure — tested."""
+    scale = min(1.0, max(0.6, s))
+    w = 14.0  # horizontal padding + border, at scale 1
+    for ch in text:
+        w += 10.5 if ch.isdigit() else _PILL_GLYPH_W.get(ch, 9.5)
+    return w * 1.05 * scale
+
+
+def _printed_clear_of_text(specs, priced):
+    """Shift a printed panel's pill column right when its
+    widest pill would cover the panel's longest text line.
+
+    Panel-right pills share one right edge (the panel
+    border estimate, _printed_panel_right) and grow LEFT
+    as they widen, so a wide pill — usually the ★ best
+    pick — can reach back over the text it prices (Pierre
+    2026-12-23, Runeshape book at 3440x1440: the
+    "★ 1.0 chaos" pill hid the end of "1x Chaos Orb"; the
+    row read "1x Chao"). Text legibility wins over
+    flushness: when the widest pill of a column would
+    cross the longest printed line's right edge (plus a
+    small clearance), the whole column shifts right by
+    the deficit — the pills may then extend past the
+    panel's estimated right border. Columns with room
+    keep the border-flush anchor untouched: the Essence
+    calibration (longest line + 163*s) never triggers,
+    its pad dwarfs any pill width. Grouped by the shared
+    anchor + the cluster's longest line right, both
+    recorded on the slots by ctrlf_label_slots; slots
+    without them keep their position. Pure."""
+    groups = {}
+    for i, slot in enumerate(priced):
+        if slot.get("align") != "panel-right" \
+                or slot.get("panel_text_right") is None:
+            continue
+        key = (specs[i][0], slot["panel_text_right"],
+               slot.get("panel_scale", 1.0))
+        groups.setdefault(key, []).append(i)
+    if not groups:
+        return specs
+    specs = list(specs)
+    for (anchor, text_right, s), idxs in groups.items():
+        widest = max(printed_pill_width(specs[i][2], s)
+                     for i in idxs)
+        shift = text_right + 4 * min(1.0, max(0.6, s)) \
+            + widest - anchor
+        if shift > 0:
+            for i in idxs:
+                sp = specs[i]
+                specs[i] = (sp[0] + shift,) + sp[1:]
+    return specs
 
 
 def label_specs(slot_results, rates, highlight_best=False):
@@ -505,24 +603,23 @@ def label_specs(slot_results, rates, highlight_best=False):
             text = "★ " + text
             color = "#ffd75e"
         x, y, w, h = s["rect"]
-        if s.get("align") == "left":
-            # Printed list (Runeshape): pill LEFT edge pinned to
-            # the shared column right of the text, text grows
-            # rightward — never back over the row text (Pierre
-            # 2026-12-21: right-aligned pills hid "Orb." etc).
-            spec = (x, y + h - 2, text, color, 13, "left")
-            if s.get("pill_max_right"):
-                # Essence boss panel: draw clamps the pill fully
-                # inside the panel's right edge (Pierre
-                # 2026-12-22, image-712e6d68).
-                spec += (s["pill_max_right"],)
+        if s.get("align") == "panel-right":
+            # Printed list (Runeshape book, Essence monster
+            # panel): pill RIGHT edge pinned to the panel's
+            # right border — one shared right column for every
+            # row, wider pills (the ★ best pick) grow LEFT from
+            # it (Pierre 2026-12-22 22:31, image-1edcad4b: the
+            # column stays on the right side, anchored to the
+            # PANEL border, not to the text end — see
+            # _printed_panel_right). spec x = the drawn pill's
+            # right edge; the draw pins it exactly there.
+            spec = (x, y + h - 2, text, color, 13, "panel-right")
         else:
             spec = (x + w - 2, y + h - 2, text, color)
             if s.get("source") == "name":
                 spec += (13,)  # printed rows: bigger, not tiny/clipped
         specs.append(spec)
-    return specs
-
+    return _printed_clear_of_text(specs, priced)
 
 def total_pill_specs(entries, img_size, rates):
     """Pure layout for total-worth pills: [(x, y, text, style)].
@@ -742,60 +839,49 @@ def use_icon_result(ocr_match_count, icon_match_count):
     return ocr_match_count == 0 or icon_match_count >= 3
 
 
-def _printed_anchor(cluster_rights, s, img_width, img_height, names=()):
-    """Pill left column inside the book, clear of row text.
+def _printed_panel_right(cluster_rights, s, names=()):
+    """Shared pill RIGHT edge for one printed panel: flush with
+    the panel's RIGHT border, minus a small inset — every
+    pill's right edge lands on this one x, wider pills (the
+    ★ best pick) grow LEFT from it (Pierre 2026-12-22 22:31,
+    confirmed against image-1edcad4b, Blood Priestess essence
+    panel, 3440x1440: panel 1105-1817, longest line ends 1648,
+    its icon ends ~1705 -> pills end ~1811 = border - 6).
 
-    Base on the MEDIAN text-right: one stretched OCR rect
-    (grouped line incl. trailing padding) pushed the column
-    to/past the book's right edge (~0.30w at 1080p, pills
-    clipped-looking at the edge, video 471a19fa 2026-12-21).
-    Left-panel clusters (median right <=0.32w) cap at 0.29w
-    on 16:9 — inside the book, still right of text (~0.28w
-    max observed). Centered panels (Essence, median right
-    >0.32w) keep their own anchor right of their text."""
+    Pierre, looking at the previous build (trailing pills
+    right-aligned at a bound near the text end, the wide star
+    pill reaching back over the Enhancement row's icon and
+    last glyphs): the right-side column is fine in form — it
+    just has to anchor to the PANEL's right border, not to
+    the text end, so the whole column sits past every name
+    and trailing icon. This supersedes the same evening's
+    left-edge column (longest line right + gap): the anchor
+    point moved, the shared-edge column stayed.
+
+    The border itself is estimated from the priced rows: a
+    panel's width is also driven by UNPRICED lines (boss
+    name, mod lines, the imprisoned-by footer) that never
+    reach this function, so the pad past the longest line is
+    a calibration, biased right on purpose — overshoot only
+    costs flushness (pills spill a few px past the border),
+    undershoot re-creates the icon-covering bug. Essence
+    panels: longest line right + 169*s (the confirmed
+    Priestess geometry: 1648 + 169 = 1817, the border; the
+    pad absorbs the trailing icon zone, the panel's right
+    padding and the unpriced lines' width contribution).
+    Other printed lists (Runeshape book — a left-anchored
+    list whose border sits just past the text right):
+    longest line right + 44*s. The returned value is the
+    drawn pill right edge: border estimate - 6*s inset.
+
+    That edge is the column's BASE position: label_specs
+    shifts the whole column further right when the widest
+    pill would cover the longest line (2026-12-23 — see
+    _printed_clear_of_text)."""
     rights = sorted(cluster_rights)
-    # Essence monster panel: names are CENTRED, longest ends
-    # ~0.30w at 1080p; the Runeshape book cap (0.29w) dragged
-    # pills left over the text ends (video b398537 2026-12-21).
-    # Anchor right of the longest row instead, no cap.
     if names and sum("Essence of" in n for n in names) * 2 >= len(names):
-        # Past the essence ICON at the right end of each row:
-        # the icon starts ~4*s after the longest row's text and
-        # spans ~28*s — anchoring at +16*s put the pill ON it
-        # (Pierre 2026-12-22 image-ad43beed: "pill hiding item
-        # picture"). +44*s = icon + a small gap.
-        return rights[-1] + 44 * s
-    median = rights[len(rights) // 2]
-    anchor = median + 28 * s
-    if img_height and img_width / img_height < 2.2 \
-            and median <= img_width * 0.36:
-        # Inside book when text ends in book zone; stretched
-        # single rect (right 669) still capped detached limit.
-        cap = 0.29 if median <= img_width * 0.32 else 0.34
-        anchor = min(anchor, img_width * cap)
-    return anchor
-
-
-def _essence_panel_right(cluster_rights, s):
-    """Estimated RIGHT edge of the centered Essence boss panel.
-
-    Pierre 2026-12-22 (image-712e6d68): the +44*s anchor past
-    the icon put the pills straddling/outside the panel's right
-    edge — "don't like where the pills are put it inside the
-    window". Measured on that screenshot (1900px copy, x1.81 to
-    3440x1440): panel x 967-1555, live WinRT line boxes end
-    ~1513 (they include the row icon + trailing line padding),
-    so the panel's right edge sits ~48*s past the longest OCR
-    line right. The Minotaur panel (image-f543bd03) measures
-    the same way: line right ~1451 incl. icon, edge ~1499.
-    Pills are clamped to this bound at draw time (spec
-    pill_max_right), shifting left just enough to sit fully
-    inside; the anchor itself is unchanged, so short pills
-    keep clearing the icon and only the widest shift. Pure."""
-    if not cluster_rights:
-        return None
-    return max(cluster_rights) + 48 * s
-
+        return rights[-1] + 169 * s - 6 * s
+    return rights[-1] + 44 * s - 6 * s
 
 def ctrlf_label_slots(matches, icon_slots, img_width, img_height=None):
     """Slots to label for Ctrl+F: OCR printed-name pills + icon labels.
@@ -805,10 +891,15 @@ def ctrlf_label_slots(matches, icon_slots, img_width, img_height=None):
     steal/move its pill. Anything starting in the right inventory
     region (>72% width, same bound as REWARD_REGION) is ignored:
     inventory is stash-scan territory, Ctrl+F stars the reward panel.
-    OCR pills in one printed list share ONE x column: anchor =
-    max text-right + 36, capped inside panel (Pierre 2026-12-20,
-    image-fe6652d4: Chaos pill right edge ~812 vs Exalted ~874
-    because each anchored off its own OCR line end). Rows are
+    OCR pills in one printed list share ONE right-edge
+    column: the panel's estimated right border - inset, so
+    every pill's RIGHT edge lands on the same x and wider
+    pills grow left from it (Pierre 2026-12-20,
+    image-fe6652d4: Chaos pill right edge ~812 vs Exalted
+    ~874 because each anchored off its own OCR line end;
+    2026-12-22 22:31, image-1edcad4b: the column anchors to
+    the panel border, not the text end — see
+    _printed_panel_right). Rows are
     separate lists/panels when their text-right jumps >160px
     AND their text spans do not overlap (book + centered
     Essence panel together, 2026-12-22); each panel keeps its
@@ -823,16 +914,8 @@ def ctrlf_label_slots(matches, icon_slots, img_width, img_height=None):
     # offset by capture height (1080p: s=0.75). Unscaled, the
     # +104 anchor pushed pills outside the Runeshape book and
     # the +22 row shift dropped them a row low (Pierre
-    # 2026-12-21, 1920x1080 screenshot). On 16:9 the book's
-    # right edge sits ~0.30 of width, so also cap the anchor
-    # inside it; ultrawide panels are narrower than the cap.
+    # 2026-12-21, 1920x1080 screenshot).
     s = (img_height / 1440.0) if img_height else 1.0
-    cap = min(limit, img_width * 0.31) if img_height and img_width / img_height < 2.2 else limit
-    # Centered panels (Essence monster, text rights ~0.35w at
-    # 1080p) are NOT left panels: capping their anchor at 0.31w
-    # dragged pills left over the text (Pierre 2026-12-21).
-    # Only cap clusters whose text actually ends in the left
-    # panel zone; centered text anchors right of its own text.
     slots, ocr_names = [], set()
     printed = [m for m in matches or []
                if m.get("source") == "name" and m.get("rect")
@@ -840,30 +923,22 @@ def ctrlf_label_slots(matches, icon_slots, img_width, img_height=None):
     if should_skip_reward_icon(printed, img_width):
         # A priced printed row must never lose its pill to the
         # right-region bound (grouped OCR rect stretched right);
-        # its anchor is capped at the limit below anyway.
+        # its pill column still anchors off its own rows.
         printed = [m for m in matches or []
                    if m.get("source") == "name" and m.get("rect")]
-    # Pill LEFT edges share one column just right of the longest
-    # row text (Pierre 2026-12-21, Runeshape image-e55d215f /
-    # b77f3998): right-aligned pills grew back over the text.
-    # Pills may extend past the book edge — text stays readable.
-    anchors = {}
-    panel_rights = {}
+    # Pill RIGHT edges share one column: the panel's right
+    # border - inset (Pierre 2026-12-22 22:31, image-1edcad4b;
+    # earlier the same evening the column was left-aligned at
+    # the longest row's no-draw zone, image-9516dc3c — that
+    # position is superseded, the shared-edge column is not).
+    anchors, text_rights = {}, {}
 
     def _close_cluster(cl):
         rights = [m2["rect"][0] + m2["rect"][2] for m2 in cl]
         names = [m2["name"] for m2 in cl]
         for c in cl:
-            anchors[id(c)] = _printed_anchor(
-                rights, s, img_width, img_height, names)
-        # Essence clusters carry their panel's right bound so
-        # the draw can clamp pills fully inside the window
-        # (Pierre 2026-12-22, image-712e6d68).
-        if names and sum("Essence of" in n for n in names) * 2 \
-                >= len(names):
-            bound = _essence_panel_right(rights, s)
-            for c in cl:
-                panel_rights[id(c)] = bound
+            anchors[id(c)] = _printed_panel_right(rights, s, names)
+            text_rights[id(c)] = max(rights)
 
     cluster, cluster_max = [], None
     for m in sorted(printed, key=lambda m: m["rect"][0] + m["rect"][2]):
@@ -900,11 +975,16 @@ def ctrlf_label_slots(matches, icon_slots, img_width, img_height=None):
         # bbox + padding), so its centre lands above the anchor,
         # and the OCR word box centre sits above the glyphs.
         # Shift down 13: spec y = centre + 22.
-        slot = {**m, "align": "left",
+        # panel_text_right / panel_scale: the cluster's
+        # longest line right + capture scale, recorded for
+        # label_specs — a column whose widest pill would
+        # cover that line shifts right there (see
+        # _printed_clear_of_text).
+        slot = {**m, "align": "panel-right",
+                "panel_text_right": text_rights[id(m)],
+                "panel_scale": s,
                 "rect": (anchors[id(m)],
                          y + h / 2 + 2 * s, 0, 22 * s)}
-        if id(m) in panel_rights:
-            slot["pill_max_right"] = panel_rights[id(m)]
         slots.append(slot)
     if should_skip_reward_icon(printed, img_width):
         # Printed panel is authoritative: world icon false-matches
@@ -934,7 +1014,6 @@ def ctrlf_label_slots(matches, icon_slots, img_width, img_height=None):
             continue
         slots.append(s)
     return slots
-
 
 class _SkipIconPass(Exception):
     pass
@@ -1209,9 +1288,8 @@ class LabelOverlay:
             x = round(left_x)
             y = round(bottom_y + 1 - height)
             if max_right is not None:
-                # Essence panel bound: shift left until the
-                # pill is fully inside the window (Pierre
-                # 2026-12-22, image-712e6d68).
+                # Optional spec right bound: shift left until
+                # the pill ends at or before it.
                 x -= pill_bound_shift(x + width, max_right)
         else:
             x, y = pill_window_rect(right_x, bottom_y, width, height)
@@ -1262,6 +1340,15 @@ class LabelOverlay:
                         left_x=x + ox,
                         max_right=(spec[6] + ox)
                         if len(spec) > 6 else None))
+                elif len(spec) > 5 and spec[5] == "panel-right":
+                    # Printed panel column: the pill's RIGHT
+                    # edge lands exactly on spec x (the panel
+                    # border - inset); _pill pins the right
+                    # edge to right_x + 4 (Pierre 2026-12-22
+                    # 22:31, image-1edcad4b).
+                    new_windows.append(self._pill(
+                        text, color, sfont, x + ox - 4, y + oy,
+                        pad_x=max(2, round(4 * scale))))
                 else:
                     new_windows.append(self._pill(
                         text, color, sfont, x + ox, y + oy,
@@ -1324,14 +1411,17 @@ class LabelOverlay:
 
 
 class LootTracker:
-    """Session + per-map log of items Pierre price-checked.
+    """Session + per-map loot log.
 
+    Entries were added by the Ctrl+E hover price check, removed
+    2026-12-22 (single-item pricing is Exiled Exchange 2's job) —
+    nothing in the app adds entries anymore; the tracker still
+    loads, shows and manages a session logged by older versions.
     Deliberately NOT automatic drop detection (constant OCR is
-    ToS-gray and unreliable): items land here via Ctrl+E price
-    checks. Shift+F11 (or the panel button) closes the current
-    map and starts the next, so div/hour and per-map totals are
-    real. Ctrl+F scans stay display-only (logging whole
-    stash/inventory scans would double-count)."""
+    ToS-gray and unreliable), and Ctrl+F scans stay display-only
+    (logging whole stash/inventory scans would double-count).
+    Shift+F11 (or the panel button) closes the current map and
+    starts the next."""
 
     def __init__(self, path=None):
         self.path = path or LOOT_PATH
@@ -1461,7 +1551,7 @@ def loot_lines(loot: LootTracker, rates: dict,
         lines.append(f"[#{e.get('map', 1)}] {e['name']:<34} "
                      f"{format_price(e['divine'], rates):>10}")
     if not loot.entries:
-        lines.append("Nothing yet — Ctrl+E items and they land here.")
+        lines.append("Nothing yet — no items logged this session.")
     lines.append("")
     hk = hotkeys or HOTKEY_DEFAULTS
     lines.append(f"{display_hotkey(hk['hotkey_loot_new_map'])} / button: "
@@ -1524,12 +1614,15 @@ class Overlay:
         self._capture_key = None  # config key being rebound
         self._settings_buttons = {}
         self._settings_status = None
+        self._update_notice = None  # set by the update check thread
+        self._update_info = None    # ReleaseInfo, when one exists
+        self._update_prompt_win = None
+        self._update_prompt_tries = 0
+        self._update_declined = False  # "Later" lasts this launch
         self.ninja = NinjaClient(cfg["league"], cfg["ninja_ttl_seconds"])
         self.ninja.start_background_refresh()
-        self.trade = TradeClient(cfg["league"], cfg.get("poesessid", ""))
+        self.trade = TradeClient(cfg["league"])
         self.loot = LootTracker()
-        self.last_trade_url = ""
-        self._busy = False
         self._scanning = False
         self._stash_scanning = False
         self._templates = None  # (names, matrix, coarse, metas)
@@ -1550,6 +1643,11 @@ class Overlay:
         _log_display_session()
         self.root = tk.Tk()
         self.root.title("Exalt Eye")
+        try:
+            self._icon_img = tk.PhotoImage(file=str(APP_DIR / "logo.png"))
+            self.root.iconphoto(True, self._icon_img)
+        except Exception:
+            self._icon_img = None
         self.root.overrideredirect(True)          # borderless
         _safe_attr(self.root, "-topmost", True)  # over borderless game
         _safe_attr(self.root, "-alpha",
@@ -1568,10 +1666,6 @@ class Overlay:
         self.action_row.pack(fill="x", padx=12, pady=(2, 0))
         btn_row = tk.Frame(self.root, bg=self.BG)
         btn_row.pack(fill="x", padx=12, pady=(2, 10))
-        self.trade_btn = tk.Button(btn_row, text="Open trade search",
-                                   command=self._open_trade, bg="#2a2118",
-                                   fg=self.FG, relief="flat", padx=8)
-        self.trade_btn.pack(side="left")
         self.close_btn = tk.Button(
             btn_row, text=self._close_btn_text(), command=self.hide,
             bg="#2a2118", fg=self.FG, relief="flat", padx=8)
@@ -1618,11 +1712,11 @@ class Overlay:
         return self._templates
 
     def _prewarm(self):
-        # Parallel prewarm: prices, templates+unique matrices, and
-        # trade stat patterns are independent — running them in
-        # three threads means startup readiness = slowest one
-        # (ninja fetch ~2s), not their sum. All background; the
-        # window/hotkeys are usable immediately.
+        # Parallel prewarm: prices and templates+unique matrices
+        # are independent — running them in two threads means
+        # startup readiness = slowest one (ninja fetch ~2s), not
+        # their sum. All background; the window/hotkeys are usable
+        # immediately.
         def prices():
             try:
                 ninja = self.ninja.prices()
@@ -1644,12 +1738,7 @@ class Overlay:
                     prewarm_uniques(names, metas)
             except Exception:  # noqa: BLE001 - first scan will load
                 pass
-        def stats():
-            try:
-                self.trade._load_stats()
-            except Exception:  # noqa: BLE001 - first price check retries
-                pass
-        for fn in (prices, templates, stats):
+        for fn in (prices, templates):
             threading.Thread(target=fn, daemon=True).start()
 
     # ------------------------------------------------------------- window
@@ -1703,7 +1792,7 @@ class Overlay:
     def _on_global_click(self, x, y):
         """Click watcher thread: schedule hide on the main thread.
 
-        Panel-internal clicks are excluded so Open trade search /
+        Panel-internal clicks are excluded so panel buttons /
         Close / drag still work; the grace period covers the click
         that opened the tab/reward window just before the scan."""
         if not should_hide_on_click(time.monotonic(),
@@ -1725,7 +1814,7 @@ class Overlay:
              auto_hide: bool = False, actions=None):
         """Show the panel. auto_hide=True only for final Ctrl+F
         results: arms click-to-hide (+ opt-in timeout timer).
-        Any other panel (progress, price check, categories) disarms,
+        Any other panel (progress, categories) disarms,
         so a stale scan timer never hides an unrelated panel."""
         def _do():
             self.title_lbl.config(text=f"Exalt Eye — {title}")
@@ -1802,91 +1891,6 @@ class Overlay:
             self.labels.draw(specs, unrecognized, totals)
             self._arm_auto_hide()
         self.root.after(0, _do)
-
-    def _open_trade(self):
-        if self.last_trade_url:
-            webbrowser.open(self.last_trade_url)
-
-    # ---------------------------------------------------------- price check
-    def price_check(self):
-        if self._busy:
-            return
-        self._busy = True
-        try:
-            # One user-triggered keystroke: the game's own copy-item shortcut.
-            hotkey_backend.send("ctrl+c")
-            time.sleep(0.2)  # let the game/Wine fill the clipboard
-            text = read_clipboard(self.root)
-        except Exception as e:  # noqa: BLE001 - shown as no item
-            print(f"[price-check] Ctrl+C/clipboard failed: {e!r}")
-            text = ""
-        item = parse_item(text or "")
-        if item is None:
-            self.show("No item found",
-                      "Hover an item in game, then press the hotkey.\n"
-                      "(Clipboard didn't contain PoE2 item text.)")
-            self._busy = False
-            return
-        self.show(item.display_name, "Checking prices…")
-        threading.Thread(target=self._price_worker, args=(item,),
-                         daemon=True).start()
-
-    def _price_worker(self, item):
-        lines: list[str] = []
-        best_divine: float | None = None
-        try:
-            ninja = self.ninja.prices()
-            self.trade.rates = ninja.rates
-        except TradeUnavailable as e:
-            ninja = None
-            lines.append(f"poe.ninja unavailable: {e}")
-
-        # 1) Aggregated price by name (currency, uniques, stackables)
-        if ninja is not None:
-            lookup_name = item.name if item.rarity == "Unique" else item.base_type
-            value = ninja.lookup(lookup_name or "")
-            if value is not None:
-                stack = item.stack_size or 1
-                best_divine = value * stack
-                per = f"  ({format_price(value, ninja.rates)} each x{stack})" if stack > 1 else ""
-                lines.append(f"poe.ninja: {format_price(best_divine, ninja.rates)}{per}")
-
-        # 2) Live trade listings (gear, and uniques for a sanity check)
-        if item.rarity in ("Rare", "Magic", "Unique"):
-            try:
-                result = self.trade.search(
-                    item, roll_fraction=float(self.cfg.get("roll_fraction", 0.85)))
-                self.last_trade_url = result.search_url
-                if result.listings:
-                    med = result.median_divine
-                    if med is not None:
-                        best_divine = med
-                        lines.append(f"Trade median (cheapest {len(result.listings)}"
-                                     f" of {result.total}): "
-                                     f"{format_price(med, self.trade.rates)}")
-                    for lst in result.listings[:5]:
-                        lines.append(f"  {lst.amount:g} {lst.currency}"
-                                     f"   ({lst.seller})" if lst.seller
-                                     else f"  {lst.amount:g} {lst.currency}")
-                else:
-                    lines.append("Trade: no online listings matched.")
-            except RateLimited as e:
-                lines.append(f"Trade API rate-limited — retry in {e.retry_after:.0f}s.")
-            except TradeUnavailable as e:
-                lines.append(f"Trade API unavailable ({e}).")
-                lines.append("If this persists, add your POESESSID in config.json"
-                             " (see README).")
-
-        if best_divine is not None:
-            self.loot.add(item.display_name, best_divine)
-            lines.append("")
-            lines.append(f"Added to loot session: "
-                         f"{format_price(self.loot.total_divine, self.trade.rates)}"
-                         f" total, {len(self.loot.entries)} items")
-        lines.append(f"\nLeague: {self.cfg['league']}  •  prices "
-                     f"{self.ninja.age_text()}")
-        self.show(item.display_name, "\n".join(lines))
-        self._busy = False
 
     # ---------------------------------------------------------- smart scan
     def smart_scan(self):
@@ -2400,10 +2404,22 @@ class Overlay:
                     _stash_nm, icon_result.get("near_misses") or [],
                     img, ninja.lookup)
                 _kept = []
+                # Promotions must land ON the reward grid the
+                # icon pass priced: a promoted slot detached
+                # from every priced slot is a scenery agreement,
+                # and would draw (and could star) outside the
+                # window (Pierre 2026-12-22, video 190cd91d).
+                _base_slots = list(icon_result["slots"])
                 for _slot in _promoted:
                     if any(_rect_overlap(_slot["rect"], s["rect"])
                            > 0.3
-                           for s in icon_result["slots"]):
+                           for s in _base_slots):
+                        continue
+                    if not reward_slot_attached(_slot, _base_slots):
+                        print(f"[scan] near-miss promotion dropped "
+                              f"(detached from reward grid): "
+                              f"{_slot.get('name')!r} at "
+                              f"{_slot['rect']}")
                         continue
                     icon_result["slots"].append(_slot)
                     _kept.append(_slot)
@@ -2444,8 +2460,7 @@ class Overlay:
                     return False
                 body = ("Nothing priced found on screen.\n\n"
                         "Ctrl+F auto-detects stash / reward / printed "
-                        "windows. Gear rewards aren't icon-priced — "
-                        "hover + Ctrl+E for those.")
+                        "windows. Gear rewards aren't icon-priced.")
                 pill = [(img.width // 2, img.height - 40,
                          "Nothing priced found")]
                 self._show_scan_results([], [], pill,
@@ -2475,7 +2490,7 @@ class Overlay:
                          f"  •  {len(matches)} items")
             if icon_result and icon_result["unmatched_cells"]:
                 lines.append(f"{icon_result['unmatched_cells']} reward "
-                             "icons unrecognized (gear — Ctrl+E to price)")
+                             "icons unrecognized (gear — not priced)")
             lines.append(f"League: {self.cfg['league']}  •  poe.ninja prices")
             # Price labels on the reward icons themselves — the core
             # deliverable: glance at the grid, grab the starred one.
@@ -2710,7 +2725,7 @@ class Overlay:
             lines.append("")
             lines.append(f"Combined total: "
                          f"{format_total_price(combined, ninja.rates)} • {mode}")
-            lines.append("Estimate only — Ctrl+E anything valuable to confirm.")
+            lines.append("Estimate only.")
             priced = (len(result["matches"]) if result else 0) \
                 + (len(inv_result["matches"]) if inv_result else 0)
             self._last_stash_suspicious = stash_result_suspicious(
@@ -2907,7 +2922,6 @@ class Overlay:
 
     def _action_handlers(self):
         return {
-            "hotkey_price_check": self.price_check,
             "hotkey_scan": self.smart_scan,
             "hotkey_exchange": self.exchange_panel,
             "hotkey_currency": self.currency_panel,
@@ -3014,6 +3028,9 @@ class Overlay:
             win, text="", bg=self.BG, fg=self.MUTED, justify="left",
             anchor="w", wraplength=460)
         self._settings_status.pack(fill="x", padx=12, pady=(8, 4))
+        if self._update_notice:
+            self._settings_status.config(
+                text=self._update_notice, fg=self.GOOD)
         btn_row = tk.Frame(win, bg=self.BG)
         btn_row.pack(fill="x", padx=12, pady=(2, 10))
         tk.Button(btn_row, text="Reset defaults",
@@ -3061,7 +3078,7 @@ class Overlay:
     def _settings_note(self, text):
         if self._settings_status is not None:
             try:
-                self._settings_status.config(text=text)
+                self._settings_status.config(text=text, fg=self.MUTED)
             except Exception:  # noqa: BLE001 - window closing
                 pass
 
@@ -3115,6 +3132,193 @@ class Overlay:
         self._settings_note("Keybinds reset to defaults (saved).")
         print("[keybinds] reset to defaults")
 
+    def _mark_shortcut_done(self):
+        # desktop_shortcut ensure callback (runs on its thread):
+        # persist the once-only flag in memory + config.json.
+        # Never raises — a failed flag write just means the
+        # (idempotent) existence check runs again next launch.
+        self.cfg["desktop_shortcut_created"] = True
+        try:
+            save_config_value("desktop_shortcut_created", True)
+        except OSError:
+            pass
+
+    def _on_update_notice(self, info):
+        # Called from the update-check thread with a ReleaseInfo;
+        # stash it, print it, surface it in the settings window if
+        # it is open, and offer the one-time update prompt once
+        # the overlay is idle (via the Tk main thread).
+        self._update_info = info
+        self._update_notice = info.notice
+        print(f"[update] {info.notice}")
+        try:
+            self.root.after(0, lambda: self._settings_note(info.notice))
+            self.root.after(0, self._maybe_prompt_update)
+        except Exception:  # noqa: BLE001 - shutting down
+            pass
+
+    def _update_idle(self):
+        # The prompt must never interrupt a scan in progress or
+        # stack onto a visible panel / the settings window.
+        if self._scanning or self._stash_scanning:
+            return False
+        if self._settings_win is not None:
+            return False
+        try:
+            return self.root.state() == "withdrawn"
+        except Exception:  # noqa: BLE001 - window going away
+            return False
+
+    def _maybe_prompt_update(self):
+        info = self._update_info
+        if (info is None or self._update_declined
+                or self._update_prompt_win is not None
+                or not info.asset_url):
+            return  # nothing installable for this platform/feed
+        if not self._update_idle():
+            self._update_prompt_tries += 1
+            if self._update_prompt_tries <= 75:  # ~5 min of deferral
+                try:
+                    self.root.after(4000, self._maybe_prompt_update)
+                except Exception:  # noqa: BLE001 - shutting down
+                    pass
+            return
+        self._show_update_prompt(info)
+
+    def _show_update_prompt(self, info):
+        win = tk.Toplevel(self.root)
+        self._update_prompt_win = win
+        win.title("Exalt Eye — Update available")
+        win.configure(bg=self.BG)
+        win.resizable(False, False)
+        win.attributes("-topmost", True)
+        tk.Label(win, text=f"Exalt Eye {info.tag} is available",
+                 bg=self.BG, fg=self.ACCENT,
+                 font=("Segoe UI", 12, "bold"),
+                 anchor="w").pack(fill="x", padx=14, pady=(12, 2))
+        tk.Label(win, text=f"You have {_APP_VERSION}. Your settings, "
+                           "icons and loot session are kept.\n"
+                           "Exalt Eye restarts itself to finish "
+                           "the update.",
+                 bg=self.BG, fg=self.FG, justify="left",
+                 anchor="w").pack(fill="x", padx=14, pady=(0, 6))
+        self._update_status = tk.Label(
+            win, text="", bg=self.BG, fg=self.MUTED, justify="left",
+            anchor="w", wraplength=420)
+        self._update_status.pack(fill="x", padx=14, pady=(0, 6))
+        row = tk.Frame(win, bg=self.BG)
+        row.pack(fill="x", padx=14, pady=(0, 12))
+        self._update_btn = tk.Button(
+            row, text="Update now", bg="#2a2118", fg=self.GOOD,
+            relief="flat", padx=10,
+            command=lambda: self._start_update_download(info))
+        self._update_btn.pack(side="left")
+        self._later_btn = tk.Button(
+            row, text="Later", bg="#2a2118", fg=self.FG,
+            relief="flat", padx=10, command=self._decline_update)
+        self._later_btn.pack(side="right")
+        win.protocol("WM_DELETE_WINDOW", self._decline_update)
+        win.update_idletasks()
+        x = max((win.winfo_screenwidth() - win.winfo_width()) // 2, 0)
+        y = max((win.winfo_screenheight() - win.winfo_height()) // 3, 0)
+        win.geometry(f"+{x}+{y}")
+        win.focus_force()
+
+    def _decline_update(self):
+        # "Later" (or closing the prompt): no re-prompt this launch;
+        # the notice stays in the console and the settings window.
+        self._update_declined = True
+        if self._update_prompt_win is not None:
+            try:
+                self._update_prompt_win.destroy()
+            except Exception:  # noqa: BLE001 - already gone
+                pass
+            self._update_prompt_win = None
+
+    def _set_update_status(self, text):
+        if getattr(self, "_update_status", None) is not None:
+            try:
+                self._update_status.config(text=text)
+            except Exception:  # noqa: BLE001 - window closing
+                pass
+
+    def _start_update_download(self, info):
+        try:
+            self._update_btn.config(state="disabled")
+            self._later_btn.config(state="disabled")
+        except Exception:  # noqa: BLE001 - window closing
+            pass
+        self._set_update_status("Downloading…")
+
+        def progress(done, total):
+            pct = (f"{done * 100 // total}%"
+                   if total else f"{done // 1024} KB")
+            try:
+                self.root.after(
+                    0, lambda: self._set_update_status(
+                        f"Downloading… {pct}"))
+            except Exception:  # noqa: BLE001 - shutting down
+                pass
+
+        def work():
+            try:
+                helper, _plan = _updater.prepare_update(
+                    info, APP_DIR, from_version=_APP_VERSION,
+                    progress=progress)
+            except Exception as exc:  # noqa: BLE001 - shown in prompt
+                msg = str(exc)
+                try:
+                    self.root.after(
+                        0, lambda: self._update_failed(msg))
+                except Exception:  # noqa: BLE001 - shutting down
+                    pass
+                return
+            try:
+                self.root.after(
+                    0, lambda: self._finish_update(helper))
+            except Exception:  # noqa: BLE001 - shutting down
+                pass
+
+        threading.Thread(target=work, name="update-download",
+                         daemon=True).start()
+
+    def _update_failed(self, msg):
+        print(f"[update] update failed: {msg}")
+        self._set_update_status(
+            f"⚠ Update failed: {msg}\n"
+            "Your current version is untouched.")
+        try:
+            self._update_btn.config(state="normal")
+            self._later_btn.config(state="normal", text="Close")
+        except Exception:  # noqa: BLE001 - window closing
+            pass
+
+    def _finish_update(self, helper):
+        self._set_update_status("Restarting to apply the update…")
+        try:
+            _updater.launch_helper(helper)
+        except Exception as exc:  # noqa: BLE001 - shown in prompt
+            self._update_failed(str(exc))
+            return
+        print("[update] helper launched; exiting to let it swap "
+              "the install")
+        self.root.after(400, self._exit_for_update)
+
+    def _exit_for_update(self):
+        try:
+            self.root.destroy()
+        except Exception:  # noqa: BLE001 - already gone
+            pass
+        os._exit(0)  # the helper is waiting on this process
+
+    def _cleanup_update_backup(self):
+        # First launch after a self-update: the new version runs,
+        # so the previous version's backup can go (updater logs it).
+        try:
+            _updater.cleanup_after_update(APP_DIR)
+        except Exception:  # noqa: BLE001 - never block startup
+            pass
+
     # ----------------------------------------------------------------- run
     def run(self):
         for problem in self._hotkey_problems:
@@ -3135,6 +3339,10 @@ class Overlay:
         print("  Scan results also hide on "
               + (" + ".join(bits) if bits else "the Hide keybind")
               + ". Ctrl+C in this console quits.")
+        _check_update_async_info(self._on_update_notice)
+        _ensure_shortcut_async(self.cfg, self._mark_shortcut_done,
+                               icon=APP_DIR / "logo.png")
+        self.root.after(2500, self._cleanup_update_backup)
         self.root.mainloop()
 
 
