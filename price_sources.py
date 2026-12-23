@@ -390,6 +390,35 @@ class NinjaClient:
                         out.by_name[name.lower()] = (float(value), cat)
             if rows:
                 out.categories[cat] = sorted(rows, key=lambda r: -r[1])
+        # Per-item stickiness (Favours flicker, Pierre 2026-12-23):
+        # a category overview can come back 200 but WITHOUT a
+        # previously listed item — poe.ninja delists low-volume
+        # uniques between snapshots, and its CDN serves staggered
+        # datasets — and the rebuild then unprices that item until
+        # a later snapshot lists it again. Shyaba was matched by
+        # the icon matcher in all four of Pierre's Favours presses
+        # but price-less in exactly the two whose price snapshot
+        # lacked it, so it drew no pill in those presses. The
+        # per-category fallback above only covers a FAILED fetch,
+        # not a successful subset. Same principle as "stale prices
+        # beat no prices", one level down: keep the previous
+        # index's entry for any name the new data does not mention;
+        # new data always wins where it speaks.
+        if self._cache is not None:
+            for _name, _entry in self._cache.by_name.items():
+                out.by_name.setdefault(_name, _entry)
+            for _cat, _rows in self._cache.categories.items():
+                if _cat not in out.categories:
+                    out.categories[_cat] = list(_rows)
+                    continue
+                _have = {r[0].lower()
+                         for r in out.categories[_cat]}
+                _extra = [r for r in _rows
+                          if r[0].lower() not in _have]
+                if _extra:
+                    out.categories[_cat] = sorted(
+                        out.categories[_cat] + _extra,
+                        key=lambda r: -r[1])
         if not out.by_name:
             if self._cache is not None:
                 return self._cache  # stale prices beat no prices
