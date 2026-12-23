@@ -1864,6 +1864,7 @@ class Overlay:
         self.loot = LootTracker()
         self._scanning = False
         self._stash_scanning = False
+        self._reward_memory = None  # last reward press's priced slots
         self._templates = None  # (names, matrix, coarse, metas)
         self._name_index = None  # (fetched_at, index) for Ctrl+F matching
         # Auto-hide state for Ctrl+F results (main thread only,
@@ -2647,7 +2648,8 @@ class Overlay:
                 icon_result = scan_reward_window(
                     img, names, matrix, ninja.lookup, coarse=coarse,
                     progress=lambda t: self._progress("Screen scan", t),
-                    template_meta=metas, cancel_event=ocr_hits)
+                    template_meta=metas, cancel_event=ocr_hits,
+                    memory=getattr(self, "_reward_memory", None))
             except _SkipIconPass:
                 icon_result, icon_error = None, None
             except (StashScanUnavailable, TradeUnavailable) as e:
@@ -2682,6 +2684,22 @@ class Overlay:
                 # >=3 matches — scenery can fake a grid and steal
                 # the star from the printed best row (9d42).
                 icon_result = None
+            # Pill memory (2026-12-23): a used icon result hands
+            # back the updated memory for the next reward press;
+            # a skipped/discarded one (printed panel, templates
+            # unavailable) means this press was a different
+            # scene, so memory dies here. The stash pass clears
+            # it too (see _stash_worker).
+            if icon_result is not None:
+                _mem_stats = icon_result.get("memory_stats")
+                if _mem_stats is not None:
+                    print(f"[smart] pill memory: kept "
+                          f"{_mem_stats[0]}, dropped "
+                          f"{_mem_stats[1]}, fresh {_mem_stats[2]}")
+                self._reward_memory = \
+                    icon_result.get("memory") or None
+            else:
+                self._reward_memory = None
             matches = merge_scan_matches(
                 ocr_matches,
                 icon_result["matches"] if icon_result else [])
@@ -2848,6 +2866,10 @@ class Overlay:
         inventory_only: Ctrl+F with only the inventory open — skip
         the stash icon pass and Unique-tab OCR entirely, price just
         the inventory grid (fast path, no reward geometries)."""
+        # A stash/inventory scene ends any reward window's pill
+        # memory: it only survives consecutive reward presses on
+        # the same window (see scan_reward_window's memory arg).
+        self._reward_memory = None
         # Whole body guarded: any failure shows in the panel instead of
         # leaving it stuck on "Scanning stash icons…" forever.
         try:
