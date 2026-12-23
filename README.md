@@ -1,6 +1,6 @@
 # Exalt Eye
 
-A Path of Exile 2 price overlay inspired by Divine Flow: price check,
+A Path of Exile 2 price overlay inspired by Divine Flow:
 one-shot screen scan, stash icon scan, currency / Expedition / Ritual / Abyss / Breach
 price panels, and a session loot tracker.
 One always-on-top borderless window over the game (Windowed Fullscreen).
@@ -13,22 +13,30 @@ One always-on-top borderless window over the game (Windowed Fullscreen).
 
 ## Install (Windows)
 
-1. Install **Python 3.11+** from python.org — tick *"Add python.exe to PATH"*.
-2. Unzip this folder anywhere, e.g. `C:\exalt-eye`.
-3. Double-click **`run.bat`**. The first launch installs the
-   dependencies for you — you'll see *"First launch: installing what's
-   needed, this can take a minute..."* — and then starts the overlay.
-   Later launches go straight in. **Keep the console window open:**
-   closing it closes Exalt Eye. No terminal needed, ever.
+1. Download **`exalt-eye-windows-exe.zip`** from the
+   [GitHub release page](https://github.com/exalteye-poe2/exalt-eye/releases/tag/v0.1-alpha)
+   and unzip it anywhere. The zip contains a single **`ExaltEye`**
+   folder — everything is inside it.
+2. Open the `ExaltEye` folder and double-click **`ExaltEye.exe`**
+   inside it. That's it — **no Python to install**, nothing else to
+   set up. Windows SmartScreen may warn because the exe is unsigned:
+   click *More info* → *Run anyway*.
+   **Keep the console window open:** closing it closes Exalt Eye.
+3. On first launch Exalt Eye creates a **Desktop shortcut** for
+   itself, so next time you can start it from there.
 
-   (What it installs: `keyboard` for global hotkeys, `Pillow` for
-   screenshots, `numpy` for stash icon matching, and the
-   `winrt-windows-*` packages for Windows' built-in OCR — no Tesseract
-   install needed, and they work on current Python versions (the old
-   `winsdk` package stopped at Python 3.12). UI/HTTP/JSON are stdlib.
-   Prefer manual? Run `pip install -r requirements.txt` once in the
-   folder, then `python overlay.py` — `run.bat` notices the
-   dependencies are already there and skips the install.)
+**Updates are automatic:** Exalt Eye checks GitHub once per launch;
+when a new version is out it offers a one-click update and restarts
+itself — your `config.json`, `icons/` and loot session are kept.
+
+Coming from the old Python version? Download the exe zip once and
+run it — after that, updates happen inside the app.
+
+(Running from source instead: install Python 3.11+ with *"Add
+python.exe to PATH"* ticked, unzip the source, double-click
+`run.bat` — the first launch installs the dependencies for you:
+`keyboard`, `Pillow`, `numpy` and the `winrt-windows-*` OCR
+packages. No Tesseract install needed on Windows.)
 
 ## Use
 
@@ -36,7 +44,6 @@ PoE2 must be in **Windowed Fullscreen / Borderless** (not exclusive fullscreen).
 
 | Hotkey | What it does |
 |---|---|
-| **Ctrl+E** | Price check: hover an item in game, press it. Panel shows poe.ninja price (currency/uniques) and/or live trade listings + median (rare/magic/unique gear), cheapest 5, and an "Open trade search" button. The item is added to your loot session. |
 | **Ctrl+F** | **Smart scan**: takes ONE screenshot and auto-detects what is open — **stash + inventory** (price labels + total-worth pills) or **reward / printed-name window** (OCR names + icon-matched reward grid, best pick starred ★). If the first pass finds nothing, the other runs on the same screenshot. **Labels only by default — no big panel** (see `show_scan_panel` below). No constant screenshots — one scan per keypress. |
 | **F6** | Currency + Fragments price panel (divine + exalted). |
 | **F7** | Expedition panel: flux, logbooks and runes by value. |
@@ -63,16 +70,14 @@ rebind those in EE2's Chat tab first — Ctrl+D = EE2 price check,
 Alt+F4 closes windows, plain letters fire while typing in chat).
 
 You can also edit the `hotkey_*` keys in `config.json` directly
-(e.g. `"hotkey_price_check": "ctrl+q"`, `""` = unbound) and restart.
+(e.g. `"hotkey_scan": "ctrl+q"`, `""` = unbound) and restart.
 Invalid or duplicate values never crash the app: they fall back to
 defaults and the console explains what was changed.
 
 League, opacity etc. also live in **`config.json`**. League defaults to
 `Conquerors of Wraeclast` — change it when a new league starts.
-`roll_fraction` (0.85) = trade search asks for mods at ≥85% of your rolls;
-lower it if you get "no listings" often, raise it for stricter comps.
 
-Loot session persists in `loot_session.json` (Reset button in the F11 panel, or delete the file). Items enter via Ctrl+E price checks only — Ctrl+F scans are display-only so nothing double-counts.
+Loot session persists in `loot_session.json` (Reset button in the F11 panel, or delete the file). Items were logged by the Ctrl+E price check, removed 2026-12-22 — the F11 panel still shows and manages a session logged by older versions, but nothing adds new items to it anymore. Ctrl+F scans are display-only.
 
 ### Smart scan (Ctrl+F) — how it works, and its limit
 
@@ -121,8 +126,8 @@ total). Esc/click hide labels + pills (+ panel when enabled).
 
 **Rares are deliberately not priced here:** Ctrl+F labels only uniques
 plus omens/currency/stackables, and the ★ best pick is chosen among
-those. Rare weapons/armour get no floor label — hover + Ctrl+E prices
-those properly via live trade listings.
+those. Rare weapons/armour get no floor label — pricing a single item
+by its stats is Exiled Exchange 2's job, not Exalt Eye's.
 
 #### Stash pass — how it works, and its limits
 
@@ -159,7 +164,7 @@ one-time icon download still use the panel either way).
 **Auto-hide:** Ctrl+F results (labels + total pills, and the
 panel when enabled) hide **only on a mouse click** — e.g. swapping
 stash tab — or Esc. There is no timeout by default: results stay
-until you click. Clicks inside the panel itself (Open trade search /
+until you click. Clicks inside the panel itself (panel buttons /
 Close / drag) don't hide it, and there's a 300 ms grace period right
 after results appear. A timeout is opt-in only: set
 `"label_timeout_enabled": true` plus `"label_timeout_seconds": N` in
@@ -203,7 +208,7 @@ icon-matched.
 - Only items with a poe.ninja icon are recognized. Known
   unrecognized: rare/magic gear (base art only — a rare sharing
   art with a unique can occasionally label as that unique; the
-  score+margin gate makes this rare, Ctrl+E anything big),
+  score+margin gate makes this rare),
   **cut skill/support gems** (Skill gem tab — *uncut* gems are
   recognized with level; cut gems have no exchange icon), and the
   red league items at the bottom of the Currency tab. They're
@@ -223,7 +228,7 @@ icon-matched.
   poe.ninja truly doesn't list show "no poe.ninja price".
 - Similar icons can be confused (rune/essence families especially)
   and stack-number OCR is best-effort — the total is an estimate.
-  Ctrl+E anything valuable to confirm. If counts come back wrong,
+  If counts come back wrong,
   send `ocr_debug.png` and `ocr_debug_denoised.png` (the exact OCR
   sheets, saved next to the app) plus the overlay console output —
   it prints every count read, by item name.
@@ -240,10 +245,10 @@ icon-matched.
 
 | Divine Flow feature | Here |
 |---|---|
-| Prices on hover | **Hotkey price check (Ctrl+E)** for one item, plus **Ctrl+F smart scan**: one screenshot auto-detects stash/inventory vs reward/printed window and prices everything recognized (best reward pick starred). True hover pricing would need constant screen-scraping — skipped. One keypress per scan, no background screenshots. |
+| Prices on hover | Deliberately **not built**: single-item price checks are Exiled Exchange 2's strength. Exalt Eye does the other job — **Ctrl+F smart scan**: one screenshot auto-detects stash/inventory vs reward/printed window and prices everything recognized (best reward pick starred). True hover pricing would need constant screen-scraping — skipped. One keypress per scan, no background screenshots. |
 | Expedition Runeshape prices | F7 panel prices the inputs (flux types, logbooks, runes) from poe.ninja, most valuable first. **Limitation:** no public live source prices Runeshape *combinations* themselves, so combination values aren't shown — the panel tells you which flux/runes are worth the most going in. |
 | Ritual rewards | F8 panel: all omens priced from poe.ninja, sorted by value. Pick from the top when spending tribute. |
-| Loot tracker overlay | F11 session tracker: every price-checked item is logged with its value; total in divines + item count + session timer. **Limitation:** drops are *not* auto-detected (that needs constant OCR); items enter the tracker when you price-check them. Ctrl+F scans are display-only and don't add to the tracker. |
+| Loot tracker overlay | F11 session tracker: total in divines + item count + session timer for the logged session. **Limitation:** drops are *not* auto-detected (that needs constant OCR). Items were logged by the Ctrl+E price check (removed 2026-12-22), so the tracker no longer receives new items; it still displays/manages sessions logged by older versions. Ctrl+F scans are display-only and don't add to the tracker. |
 | Stash value (extra) | **Ctrl+F smart scan (stash)**: icon recognition over occupied stash slots on any special tab, stack counts + tier numerals read, tab total in divines. **Limitation:** poe.ninja-icon items incl. all uniques; rare gear unrecognized; estimate, not exact. |
 | Abyss / Breach prices (extra) | F9 Abyss panel (bones + Gaze jewels) and F10 Breach panel (catalysts, Breachstone, splinters), all poe.ninja-priced and sorted by value — same pattern as the Ritual panel. |
 
@@ -252,42 +257,22 @@ icon-matched.
 - **poe.ninja** PoE2 economy API (aggregated prices, cached 15 min).
   Verified live 2026-12-19 for Conquerors of Wraeclast:
   1 div ≈ 303 exalted ≈ 21.6 chaos; Headhunter ≈ 400 div, Mageblood ≈ 404 div.
-- **Official trade API** (`pathofexile.com/api/trade2`) for live listings on
-  gear. Stat filters are built from your item's mods (≥85% of roll, up to 8
-  mods, auto-relaxed once if nothing matches). Rate-limit headers are
-  respected; on HTTP 429 the app backs off and tells you when to retry.
-
-### POESESSID (only if trade search stops working)
-
-Trade search worked **without** a login when tested. If you start getting
-"Trade API unavailable" (Cloudflare challenge), add your session cookie:
-
-1. Log in at pathofexile.com in your browser.
-2. Press F12 → Application/Storage → Cookies → `https://www.pathofexile.com`.
-3. Copy the value of the **`POESESSID`** cookie.
-4. Paste it into `config.json` as `"poesessid": "..."` and restart the app.
-
-Never share that value with anyone — it's your logged-in session.
 
 ## ToS note
 
-This tool only: (1) sends the game's own Ctrl+C copy-item shortcut when
-**you** press the price-check hotkey, (2) reads the clipboard text,
-(3) takes **one** screenshot and OCRs / icon-matches it when **you**
-press a scan hotkey, (4) queries public price APIs. No game-memory reading, no
+This tool only: (1) takes **one** screenshot and OCRs / icon-matches
+it when **you** press a scan hotkey, (2) queries the public poe.ninja
+price API. No game-memory reading, no
 constant screen-scraping, no automation — one keypress = one action.
-That's the same approach as long-standing community price checkers.
 Still, third-party tools are always "use at your own risk" — GGG can
-change policy, and OCR overlays sit in a greyer area than clipboard
-tools, which is exactly why the scan is one-shot and user-triggered.
+change policy, which is exactly why the scan is one-shot and
+user-triggered.
 
 ## Troubleshooting
 
 - **Hotkey does nothing over the game:** run `run.bat` as Administrator
   (right-click → Run as administrator). The `keyboard` library needs it when
   the game runs elevated. Also confirm PoE2 is Borderless, not exclusive FS.
-- **"No item found":** the mouse must be hovering the item when you press
-  Ctrl+E, and the game window must have focus.
 - **Scan feels slow:** first stash scan downloads ~550 icons (progress shows
   in the panel; one-time, refreshed weekly). After that scans should
   take a couple of seconds: prices/templates are cached and prewarmed
@@ -306,8 +291,8 @@ tools, which is exactly why the scan is one-shot and user-triggered.
 - **Screen scan finds nothing:** open a mechanic reward window
   (Ritual Favours, Expedition vendors, Breach/Abyss/Delirium/
   Incursion/Ultimatum/Sekhemas/Simulacrum rewards…) or a trade
-  window and scan again; gear-only rewards get no labels (Ctrl+E
-  those). If labels miss on a specific mechanic, send a screenshot
+  window and scan again; gear-only rewards get no labels. If labels
+  miss on a specific mechanic, send a screenshot
   of that window for recalibration. Also confirm Borderless mode.
 - **"Screen scan unavailable / No OCR engine":** close the overlay
   and double-click `run.bat` again — it notices the missing pieces
@@ -326,11 +311,7 @@ tools, which is exactly why the scan is one-shot and user-triggered.
   (`ninja_ttl_seconds`, capped at 300), serves
   stale-while-revalidate so scans never wait, shows the true
   price-data age in panel footers, and **Ctrl+Shift+R** forces
-  an ETag revalidation now (max once/30s). For a truly live price
-  on one item, Ctrl+E's trade listings are real-time.
-- **Trade search slow:** first check downloads the stat list (~1 MB, cached
-  7 days in `cache/`). Searches themselves are one request each — don't spam
-  the hotkey or you'll hit GGG's rate limit (the app will say so).
+  an ETag revalidation now (max once/30s).
 - **Counts all show 1 / console says "winrt OCR returned 0 words":** the
   app feeds Windows OCR raw pixels (BGRA8, then Gray8) and falls back to
   pytesseract if Windows OCR still reads nothing. For that fallback,
