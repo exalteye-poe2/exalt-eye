@@ -3673,7 +3673,7 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
                 img=None, rects=None, template_meta=None,
                 sweeps: bool = True, skip_rects=None,
                 tried_rects=None, timing=None,
-                reward: bool = False) -> dict:
+                reward: bool = False, deadline=None) -> dict:
     """Shared scan core: batch-match occupied cells, batch-OCR counts.
 
     progress(stage_text) is called before each stage so the panel
@@ -3700,6 +3700,11 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
             now = time.monotonic()
             timing[stage] = timing.get(stage, 0.0) + now - _marks[-1][1]
             _marks.append((stage, now))
+    def _past_deadline() -> bool:
+        # Reward-scan hard cap (v0.1.4): stages check this and
+        # stop starting new work; whatever is already matched
+        # still returns. None = no cap (stash scans, tests).
+        return deadline is not None and time.monotonic() > deadline
     occupied = [(c, rects[i] if rects else None)
                 for i, c in enumerate(cell_imgs) if _cell_occupied(c)
                 and not (skip_rects and rects and rects[i] is not None
@@ -3817,7 +3822,11 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
             pass
     searched = {id(r) for r in searched_rects}
     # Match-guided alignment refinement for unmatched slots.
-    if img is not None and any(h is None for h in hits):
+    _skip_refine = _past_deadline()
+    if _skip_refine:
+        print("[timing] reward deadline: refine stage skipped")
+    if img is not None and not _skip_refine and \
+            any(h is None for h in hits):
         scale = img.size[1] / _REF_H
         taken = [(r[0] + r[2] / 2, r[1] + r[3] / 2)
                  for (_c, r), h in zip(occupied, hits)
@@ -3846,6 +3855,9 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
                      if h is not None and r is not None]
         scale = img.size[1] / _REF_H
         for i, hit in enumerate(hits):
+            if _past_deadline():
+                print("[timing] reward deadline: gem pass stopped")
+                break
             rect = occupied[i][1]
             if hit is not None or rect is None:
                 continue
@@ -3910,7 +3922,11 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
     # promotion (see near_miss_agreement). Appended from the
     # parallel footprint workers; list append is GIL-atomic.
     near_miss_records: list = []
-    if img is not None and template_meta and any(h is None for h in hits):
+    _skip_unique = _past_deadline()
+    if _skip_unique:
+        print("[timing] reward deadline: unique pass skipped")
+    if img is not None and template_meta and not _skip_unique \
+            and any(h is None for h in hits):
         scale = img.size[1] / _REF_H
         by_footprint: dict[tuple[int, int], list[int]] = {}
         for i, m in enumerate(template_meta):
@@ -3934,6 +3950,10 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
             _cat_by_name = {names[k]: str(m.get("category", ""))
                             for k, m in enumerate(template_meta)}
             for i, hit in enumerate(hits):
+                if i % 32 == 0 and _past_deadline():
+                    print("[timing] reward deadline: unique "
+                          "candidate collection stopped")
+                    break
                 # Reward mode: a generic 1x1 hit on a gear cell
                 # (false stackable match on rare/unique art) must
                 # not block the unique candidate — top-left
@@ -4169,12 +4189,28 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
                               f"{rect_u} (bar {threshold}/{margin})")
             # Footprints independent: parallel (numpy/PIL
             # release GIL) — reward unique pass was ~5s serial.
-            if len(by_fp) > 1:
-                from concurrent.futures import ThreadPoolExecutor
-                with ThreadPoolExecutor(min(4, len(by_fp))) as _ex:
-                    list(_ex.map(_fp_work, by_fp.items()))
+            # Deadline: collect footprint results as they finish;
+            # once past the cap, cancel the ones still queued —
+            # finished footprints' candidates still count.
+            _fp_items = list(by_fp.items())
+            if len(_fp_items) > 1:
+                from concurrent.futures import (ThreadPoolExecutor,
+                                                as_completed)
+                with ThreadPoolExecutor(min(4, len(_fp_items))) as _ex:
+                    _futs = [_ex.submit(_fp_work, _it)
+                             for _it in _fp_items]
+                    for _f in as_completed(_futs):
+                        _f.result()
+                        if _past_deadline():
+                            print("[timing] reward deadline: "
+                                  "remaining unique footprints "
+                                  "dropped")
+                            for _f2 in _futs:
+                                _f2.cancel()
+                            break
             else:
-                for _it in by_fp.items(): _fp_work(_it)
+                for _it in _fp_items:
+                    _fp_work(_it)
             # Best score first. A candidate is blocked only if its
             # origin cell was consumed or it would swallow another
             # accepted unique's origin — neighbouring items share
@@ -4206,7 +4242,10 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
     _mark("unique")
     # 1x1 uniques (jewels, charms, rings/amulets, relics) that the
     # generic matcher missed: same gamma+margin matcher, batched.
-    if img is not None and template_meta:
+    _skip_u1 = _past_deadline()
+    if _skip_u1:
+        print("[timing] reward deadline: 1x1 unique pass skipped")
+    if img is not None and template_meta and not _skip_u1:
         cand_idx = [i for i, hit in enumerate(hits)
                     if hit is None and i not in consumed
                     and occupied[i][1] is not None
@@ -4258,6 +4297,10 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
                     if tb and (pos not in _coarse_best
                                or tb[1] > _coarse_best[pos][0][1]):
                         _coarse_best[pos] = (tb, dx, dy)
+            if _past_deadline():
+                print("[timing] reward deadline: 1x1 alignment "
+                      "fine stage skipped")
+                _coarse_best = {}
             _trials, _meta = [], []
             for pos, (tb, dx, dy) in _coarse_best.items():
                 if tb[1] < 0.40:
@@ -4531,11 +4574,18 @@ def scan_slots(img, slots, names, matrix, price_lookup,
                ocr_counts: bool = True, coarse=None, progress=None,
                template_meta=None, sweeps: bool = True,
                skip_rects=None, tried_rects=None, timing=None,
-               reward: bool = False) -> dict:
+               reward: bool = False, deadline=None) -> dict:
     """Match detected slot rectangles; same result shape as scan_stash.
 
     Slot rects are clamped to the image and degenerate ones skipped —
     a bad rect must never crash the scan (PIL crop ValueError).
+
+    `deadline` (time.monotonic() absolute, reward scans only):
+    when it passes, the expensive stages (refine / gem / unique
+    passes) stop starting new work and the scan returns what it
+    has — partial pills fast beat a complete set after 20s+
+    (Pierre 2026-12-23: 29s press; the between-geometry budget
+    could never fire because ONE geometry's scan cost 14-21s).
     """
     width, height = img.size
     cells, rects = [], []
@@ -4550,7 +4600,7 @@ def scan_slots(img, slots, names, matrix, price_lookup,
                        ocr_counts, coarse, progress, img=img, rects=rects,
                        template_meta=template_meta, sweeps=sweeps,
                        skip_rects=skip_rects, tried_rects=tried_rects,
-                       timing=timing, reward=reward)
+                       timing=timing, reward=reward, deadline=deadline)
 
 
 def _rect_overlap(a, b) -> float:
@@ -4770,7 +4820,28 @@ def _memory_offsets(img):
     return out
 
 
-def _validate_memory_entry(img, entry, names, matrix, template_meta):
+def _memory_offsets_wide(img):
+    """Wider local search for MULTI-CELL uniques (v0.1.4): their
+    detected rect moves more between presses than a 1x1's — the
+    winning geometry changes (Pierre 2026-12-23: Rampart Raptor
+    remembered at (844,354,145,292), fresh-detected next press
+    at (854,365,131,264) — +10/+11px and a different size), so
+    the tight +-4px search could never re-validate such an item
+    when the fresh scan missed it. The acceptance bar is
+    unchanged (the item's own unique bar + navy guard), so the
+    wider net only costs a few batched crops. 1x1 items keep
+    the tight offsets: their score cliffs sit ~6px out."""
+    s = img.height / 1440.0
+    vals = sorted({int(round(v * s)) for v in (0, 5, 10)})
+    axis = [0]
+    for v in vals:
+        if v:
+            axis += [v, -v]
+    return [(dx, dy) for dy in axis for dx in axis]
+
+
+def _validate_memory_entry(img, entry, names, matrix, template_meta,
+                           extra_rects=()):
     """Re-score one remembered item on the new screenshot.
 
     Returns (rect, score) at the best nearby offset clearing the
@@ -4782,30 +4853,45 @@ def _validate_memory_entry(img, entry, names, matrix, template_meta):
     0.68, their second-pass bar), uncut gems via the dedicated
     gem matcher (it re-reads the level, so a different-level gem
     fails by name). An unoccupied rect (empty navy where the
-    item sat) fails before any scoring. Pure-ish (reads img)."""
+    item sat) fails before any scoring. `extra_rects` are
+    alternate base rects for the same item (the remembered rect
+    re-scaled to the fresh press's grid pitch); each gets the
+    same offset search and the best score wins. Pure-ish
+    (reads img)."""
     name = entry["name"]
-    x, y, w, h = (int(v) for v in entry["rect"])
-    if w < 8 or h < 8:
-        return None
-    if not _cell_occupied(img.crop((x, y, x + w, y + h))):
+    bases = []
+    for r in (tuple(entry["rect"]),) + tuple(extra_rects or ()):
+        r = tuple(int(v) for v in r)
+        if r[2] >= 8 and r[3] >= 8 and r not in bases:
+            bases.append(r)
+    if not bases:
         return None
     if name.startswith("Uncut "):
-        gem = match_uncut_gem(img, (x, y, w, h))
-        if gem is not None and gem[0] == name:
-            return gem[2], gem[1]
+        for (x, y, w, h) in bases:
+            gem = match_uncut_gem(img, (x, y, w, h))
+            if gem is not None and gem[0] == name:
+                return gem[2], gem[1]
         return None
     width, height = img.size
-    rects = []
-    for dx, dy in _memory_offsets(img):
-        nx = min(max(0, x + dx), max(0, width - w))
-        ny = min(max(0, y + dy), max(0, height - h))
-        r = (nx, ny, w, h)
-        if r not in rects:
-            rects.append(r)
-    crops = [img.crop((r[0], r[1], r[0] + w, r[1] + h))
-             for r in rects]
+    fp = _memory_footprint(name, template_meta) \
+        if entry.get("unique") else None
+    offsets = (_memory_offsets_wide(img)
+               if fp not in (None, (1, 1))
+               else _memory_offsets(img))
+    rects, crops = [], []
+    for (x, y, w, h) in bases:
+        if not _cell_occupied(img.crop((x, y, x + w, y + h))):
+            continue
+        for dx, dy in offsets:
+            nx = min(max(0, x + dx), max(0, width - w))
+            ny = min(max(0, y + dy), max(0, height - h))
+            r = (nx, ny, w, h)
+            if r not in rects:
+                rects.append(r)
+                crops.append(img.crop((nx, ny, nx + w, ny + h)))
+    if not rects:
+        return None
     if entry.get("unique"):
-        fp = _memory_footprint(name, template_meta)
         best = None
         for r, res in zip(rects, _unique_best_batch(
                 crops, names, template_meta, fp)):
@@ -4820,7 +4906,7 @@ def _validate_memory_entry(img, entry, names, matrix, template_meta):
                       >= UNIQUE_MULTI_MATCH_MARGIN)
             else:
                 ok = unique_accepts(fp, score, score - second,
-                                    w / fp[0])
+                                    r[2] / fp[0])
             if ok and _slot_bg_fraction(img, r) >= 0.20 \
                     and (best is None or score > best[1]):
                 best = (r, score)
@@ -4862,12 +4948,30 @@ def merge_memory_slots(img, matched, memory, names, matrix,
     removed for good. Pure-ish (reads img)."""
     kept, dropped = [], 0
     fresh_rects = [s["rect"] for s in matched]
+    # Grid-pitch rescale (v0.1.4): when this press's winning
+    # geometry differs from the press that remembered an item,
+    # the item's rect is the same grid cell at a different
+    # size/origin (Rampart Raptor 145x292 -> 131x264 between
+    # presses). Offer validation a centre-rescaled twin of each
+    # remembered rect at the fresh pitch, alongside the original.
+    _p_new = _slot_origin_pitch(matched)
+    _p_old = _slot_origin_pitch(
+        [{"rect": tuple(e["rect"])} for e in memory or []])
+    _scale = (_p_new / _p_old) if _p_new and _p_old else 1.0
     for entry in memory or []:
         rect = tuple(entry["rect"])
         if any(_rect_overlap(rect, r) > 0.3 for r in fresh_rects):
             continue
+        _extra = []
+        if abs(_scale - 1.0) > 0.03:
+            _cx = rect[0] + rect[2] / 2
+            _cy = rect[1] + rect[3] / 2
+            _nw, _nh = rect[2] * _scale, rect[3] * _scale
+            _extra.append((int(_cx - _nw / 2), int(_cy - _nh / 2),
+                           int(_nw), int(_nh)))
         got = _validate_memory_entry(img, entry, names, matrix,
-                                     template_meta)
+                                     template_meta,
+                                     extra_rects=_extra)
         if got is None:
             dropped += 1
             continue
@@ -4889,7 +4993,7 @@ def scan_reward_window(img, names, matrix, price_lookup,
                        coarse=None, progress=None,
                        template_meta=None, cancel_event=None,
                        time_budget: float = 4.0,
-                       memory=None) -> dict:
+                       memory=None, hard_cap: float = 8.0) -> dict:
     """Icon-match any mechanic reward window.
 
     Same pipeline as the stash scan (navy slot detection, template
@@ -4921,6 +5025,14 @@ def scan_reward_window(img, names, matrix, price_lookup,
     tried_rects: list = []
     _geo_records: list = []  # near-misses per geometry (agreement)
     _scan_t0 = time.monotonic()
+    # Hard cap (v0.1.4): one absolute deadline for the WHOLE icon
+    # pass, enforced inside scan_slots' stages. The per-geometry
+    # time_budget below only ever fired BETWEEN geometries, and
+    # one geometry on a slot-explosion scene cost 14-21s on
+    # Pierre's PC (29s press, 2026-12-23) — the budget was
+    # decorative. Past the deadline the scan returns partial
+    # results: the pills it already found, fast.
+    _deadline = _scan_t0 + hard_cap if hard_cap else None
     _no_new_streak = 0
     _huge_slots = False  # >220 slots = false-slot explosion, no window
     for gi, geometry in enumerate(REWARD_GEOMETRIES):
@@ -5059,7 +5171,8 @@ def scan_reward_window(img, names, matrix, price_lookup,
             ocr_counts=False, coarse=coarse, progress=progress,
             template_meta=template_meta, sweeps=False,
             skip_rects=[s["rect"] for s in matched],
-            tried_rects=tried_rects, timing=_timing, reward=True)
+            tried_rects=tried_rects, timing=_timing, reward=True,
+            deadline=_deadline)
         tried_rects.extend(result.get("tried_rects", []))
         _geo_records.append(result.get("near_misses", []))
         _new = 0
