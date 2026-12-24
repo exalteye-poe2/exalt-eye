@@ -50,7 +50,7 @@ def _fixture():
     img = Image.open(FIXTURE).convert("RGB")
     res = ss.scan_reward_window(
         img, names, matrix, lambda n: 1.0, coarse=coarse,
-        template_meta=metas, time_budget=60.0)
+        template_meta=metas, time_budget=60.0, hard_cap=120.0)
     assert {m["name"] for m in res["matches"]} == EXPECTED, (
         "fixture pass 1 must price all 7 (precondition): "
         f"{sorted(m['name'] for m in res['matches'])}")
@@ -64,7 +64,7 @@ def _scan(fx, img, memory=None):
     return ss.scan_reward_window(
         img, fx["names"], fx["matrix"], lambda n: 1.0,
         coarse=fx["coarse"], template_meta=fx["metas"],
-        time_budget=60.0, memory=memory)
+        time_budget=60.0, memory=memory, hard_cap=120.0)
 
 
 # ----------------------------------------------------------------------
@@ -231,6 +231,57 @@ def test_two_pass_window_moved_no_stale_pills():
     print("two-pass window-moved PASS")
 
 
+def test_merge_recovers_shifted_multicell_unique():
+    """v0.1.4: a multi-cell unique whose detected rect MOVED
+    between presses (Pierre 2026-12-23 live: Rampart Raptor
+    (844,354,145,292) then (854,365,131,264) — the winning
+    geometry changed) must still re-validate when the fresh
+    scan misses it. The tight +-4px (1440p) search could never
+    reach a +10px shift; the wide multi-cell search can. The
+    fixture is half-scale, so the shift here is +5px/1440p-eq
+    +10px, and the remembered rect is also slightly smaller,
+    like the live one."""
+    fx = _fixture()
+    img = fx["img"]
+    gown = next(e for e in fx["memory"] if e["name"] == "Gloamgown")
+    x, y, w, h = gown["rect"]
+    shifted = dict(gown)
+    shifted["rect"] = (x + 5, y + 5, int(w * 0.92), int(h * 0.92))
+    memory = [shifted if e["name"] == "Gloamgown" else e
+              for e in fx["memory"]]
+    fresh = [s for s in fx["res1"]["slots"]
+             if s["name"] != "Gloamgown"]
+    kept, dropped = ss.merge_memory_slots(
+        img, fresh, memory, fx["names"], fx["matrix"],
+        lambda n: 1.0, template_meta=fx["metas"])
+    assert dropped == 0, (kept, dropped)
+    assert [s["name"] for s in kept] == ["Gloamgown"], kept
+    assert kept[0]["memory"] is True
+    print("merge shifted multicell PASS")
+
+
+def test_reward_scan_hard_cap_bounds_time():
+    """v0.1.4: the between-geometry time budget could never
+    fire when ONE geometry's scan cost 14-21s (Pierre's 29s
+    press). A blown hard cap must skip the expensive stages
+    inside the scan and return partial results fast."""
+    import time
+    fx = _fixture()
+    t0 = time.monotonic()
+    res = ss.scan_reward_window(
+        fx["img"], fx["names"], fx["matrix"], lambda n: 1.0,
+        coarse=fx["coarse"], template_meta=fx["metas"],
+        time_budget=4.0, hard_cap=0.05)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 5.0, elapsed
+    assert isinstance(res["matches"], list)
+    # The fixture's items are (almost) all uniques, which the
+    # skipped unique passes find — a capped scan prices fewer.
+    assert len(res["matches"]) < len(EXPECTED), res["matches"]
+    print(f"hard cap PASS ({elapsed:.2f}s, "
+          f"{len(res['matches'])} matches)")
+
+
 if __name__ == "__main__":
     test_same_reward_grid_rules()
     test_merge_recovers_missed_item_at_current_price()
@@ -238,3 +289,5 @@ if __name__ == "__main__":
     test_two_pass_identical_press_no_duplicates()
     test_two_pass_bought_item_not_resurrected()
     test_two_pass_window_moved_no_stale_pills()
+    test_merge_recovers_shifted_multicell_unique()
+    test_reward_scan_hard_cap_bounds_time()
