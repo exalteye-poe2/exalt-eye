@@ -1865,6 +1865,7 @@ class Overlay:
         self._scanning = False
         self._stash_scanning = False
         self._reward_memory = None  # last reward press's priced slots
+        self._last_reward_unique = False  # last reward pass priced a unique
         self._templates = None  # (names, matrix, coarse, metas)
         self._name_index = None  # (fetched_at, index) for Ctrl+F matching
         # Auto-hide state for Ctrl+F results (main thread only,
@@ -2420,14 +2421,33 @@ class Overlay:
                           "stash panel; not falling back")
                     _discard_pending()
                     self._scan_worker(img, report_empty=True)
-                elif 1 <= priced <= 2 and len(stash_slots) >= 6:
+                elif 1 <= priced <= 2 and len(stash_slots) >= 6 \
+                        and not getattr(self, "_last_reward_unique",
+                                        False):
                     print("[smart] reward pass sparse, stash retry "
                           "(same screenshot)")
+                    _saved_memory = getattr(self, "_reward_memory",
+                                            None)
                     retry = self._stash_worker(img, stash_slots,
                                                report_empty=False,
                                                min_matches=3)
+                    if _saved_memory:
+                        # The stash pass clears pill memory on
+                        # entry, but this screenshot DID hold a
+                        # priced reward grid — its memory stays
+                        # valid for the next press on this scene
+                        # (same_reward_grid guards misuse), and
+                        # the retry must not silently kill it
+                        # (Pierre 2026-12-23: press 1's retry
+                        # wiped memory, press 2 logged kept 0 /
+                        # dropped 0 on the same window).
+                        self._reward_memory = _saved_memory
                     print(f"[smart] stash retry priced={retry} "
                           f"({'kept' if retry >= 3 else 'discarded, reward kept'})")
+                elif 1 <= priced <= 2 and len(stash_slots) >= 6:
+                    print("[smart] reward pass sparse but priced "
+                          "a unique — real reward window, no "
+                          "stash retry")
             _flush_final()
             print(f"[timing] smart capture={_t_capture:.2f}s "
                   f"probe+printed={_t_probe:.2f}s "
@@ -2698,8 +2718,12 @@ class Overlay:
                           f"{_mem_stats[1]}, fresh {_mem_stats[2]}")
                 self._reward_memory = \
                     icon_result.get("memory") or None
+                self._last_reward_unique = any(
+                    s.get("unique")
+                    for s in (icon_result.get("slots") or []))
             else:
                 self._reward_memory = None
+                self._last_reward_unique = False
             matches = merge_scan_matches(
                 ocr_matches,
                 icon_result["matches"] if icon_result else [])
