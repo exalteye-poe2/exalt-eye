@@ -14,7 +14,7 @@ One always-on-top borderless window over the game (Windowed Fullscreen).
 ## Install (Windows)
 
 1. Download **`exalt-eye-windows-exe.zip`** from the
-   [GitHub release page](https://github.com/exalteye-poe2/exalt-eye/releases/tag/v0.1-alpha)
+   [GitHub release page](https://github.com/exalteye-poe2/exalt-eye/releases/latest)
    and unzip it anywhere. The zip contains a single **`ExaltEye`**
    folder — everything is inside it.
 2. Open the `ExaltEye` folder and double-click **`ExaltEye.exe`**
