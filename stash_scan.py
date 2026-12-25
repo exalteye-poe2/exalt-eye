@@ -38,6 +38,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
 import sys
 import threading
@@ -47,7 +48,7 @@ import urllib.request
 from pathlib import Path
 
 from price_sources import (EXCHANGE_CATEGORIES, UNIQUE_CATEGORIES,
-                           USER_AGENT, _http_json)
+                           USER_AGENT, _http_json, overview_url)
 
 # Frozen (PyInstaller) builds: data files (config.json, icons/)
 # live next to the executable, not inside the bundle. Plain
@@ -232,14 +233,8 @@ def ensure_icons(league: str, progress=None) -> dict:
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     def fetch_overview(kind, cat):
-        q = urllib.parse.urlencode({"league": league, "type": cat})
-        if kind == "stash":
-            url = ("https://poe.ninja/poe2/api/economy/stash/current/"
-                   f"item/overview?{q}")
-        else:
-            url = ("https://poe.ninja/poe2/api/economy/exchange/"
-                   f"current/overview?{q}")
-        data, _ = _http_json(url, timeout=10)
+        data, _ = _http_json(overview_url(kind, league, cat),
+                             timeout=10)
         return kind, cat, data
 
     wanted: dict[str, dict] = {}
@@ -967,14 +962,56 @@ def _unique_vector(img_rgb):
     return v / norm if norm > 0 else v
 
 
+_RESIZE_POOL = None
+_RESIZE_POOL_LOCK = threading.Lock()
+
+
+def _resize_pool():
+    """Shared thread pool for per-crop PIL resizes (see
+    _resized_stack). Lazy: created on first large batch."""
+    global _RESIZE_POOL
+    if _RESIZE_POOL is None:
+        with _RESIZE_POOL_LOCK:
+            if _RESIZE_POOL is None:
+                from concurrent.futures import ThreadPoolExecutor
+                _RESIZE_POOL = ThreadPoolExecutor(max_workers=4)
+    return _RESIZE_POOL
+
+
+def _resized_stack(crops, size):
+    """np.stack of each crop PIL-resized to `size` (float32).
+
+    The unique passes vectorize hundreds of trial crops per press
+    and the serial resize loop was the biggest single block of a
+    reward press (~1.7s of the ~2.3s batch24 time at 1440p, VM
+    profile 2026-12-24). PIL resample releases the GIL and each
+    crop is independent, so large batches resize on a small
+    thread pool: map preserves order and every crop goes through
+    the identical PIL call, so the stack — and therefore every
+    score — is identical to the serial loop. Small batches and
+    small crops stay serial: measured dispatch overhead beats
+    the win there (72x72 trial crops got slower threaded, while
+    >=64-crop batches of >=8192px crops totalling >=4M px got
+    1.5-2.5x). Machines with <=2 CPUs stay serial entirely —
+    there are no spare cores to win back the dispatch cost."""
+    np = _require_numpy()
+    bilinear = _require_pil().BILINEAR
+
+    def one(c):
+        return np.asarray(c.resize(size, bilinear), dtype=np.float32)
+
+    if len(crops) >= 64 and (os.cpu_count() or 1) > 2:
+        w, h = crops[0].size
+        if w * h >= 8192 and w * h * len(crops) >= 4_000_000:
+            return np.stack(list(_resize_pool().map(one, crops)))
+    return np.stack([one(c) for c in crops])
+
+
 def _unique_vectors(imgs):
     np = _require_numpy()
     if not imgs:
         return np.empty((0, 48 * 48 * 3), dtype=np.float32)
-    bilinear = _require_pil().BILINEAR
-    stack = _normalize_red_bg(np.stack(
-        [np.asarray(c.resize((48, 48), bilinear), dtype=np.float32)
-         for c in imgs]))
+    stack = _normalize_red_bg(_resized_stack(imgs, (48, 48)))
     vecs = np.sqrt(stack).reshape(len(imgs), -1)
     vecs -= vecs.mean(axis=1, keepdims=True)
     norms = np.sqrt((vecs * vecs).sum(axis=1, keepdims=True))
@@ -1056,6 +1093,7 @@ def prewarm_uniques(names, template_meta):
                   if str(m.get("category", "")).startswith("Unique")}
     for fp in footprints:
         _unique_matrix(names, template_meta, fp)
+        _unique24_matrix_t(names, template_meta, fp)
     _save_unique_vecs_disk()
     _gem_templates()
 
@@ -1116,17 +1154,17 @@ def _unique_best_batch(crops, names, template_meta, footprint):
 _UNIQUE24_CACHE: dict = {}
 
 
-def _unique_best_batch24(crops, names, template_meta, footprint):
-    """_unique_best_batch at 24x24 (1728 dims vs 6912): alignment
-    search scores thousands of trial crops and the 48x48 matmul
-    dominated Ctrl+F. 24x24 scores run ~0.03-0.09 HIGHER (smoother
-    art), so this is for search/gating only — winners are
-    re-scored exact 48x48 before the acceptance bar."""
+def _unique24_matrix_t(names, template_meta, footprint):
+    """(cand_names, 24x24 template matrix transposed) for one
+    footprint, cached. Split out of _unique_best_batch24 so
+    prewarm_uniques can derive these ahead of the first press —
+    building them cost ~0.36s inside the first reward press of a
+    session on the VM profile (2026-12-24)."""
     np = _require_numpy()
     cand_names, cand_matrix, _ct = _unique_matrix(
         names, template_meta, footprint)
-    if cand_matrix is None or not crops:
-        return [None] * len(crops)
+    if cand_matrix is None:
+        return cand_names, None
     key = (footprint, len(cand_names), cand_names[0])
     mat_t = _UNIQUE24_CACHE.get(key)
     if mat_t is None:
@@ -1138,10 +1176,21 @@ def _unique_best_batch24(crops, names, template_meta, footprint):
         m = np.divide(m, norms, out=m, where=norms > 0)
         mat_t = np.ascontiguousarray(m.T)
         _UNIQUE24_CACHE[key] = mat_t
-    bilinear = _require_pil().BILINEAR
-    stack = _normalize_red_bg(np.stack(
-        [np.asarray(c.resize((24, 24), bilinear), dtype=np.float32)
-         for c in crops]))
+    return cand_names, mat_t
+
+
+def _unique_best_batch24(crops, names, template_meta, footprint):
+    """_unique_best_batch at 24x24 (1728 dims vs 6912): alignment
+    search scores thousands of trial crops and the 48x48 matmul
+    dominated Ctrl+F. 24x24 scores run ~0.03-0.09 HIGHER (smoother
+    art), so this is for search/gating only — winners are
+    re-scored exact 48x48 before the acceptance bar."""
+    np = _require_numpy()
+    cand_names, mat_t = _unique24_matrix_t(
+        names, template_meta, footprint)
+    if mat_t is None or not crops:
+        return [None] * len(crops)
+    stack = _normalize_red_bg(_resized_stack(crops, (24, 24)))
     vecs = np.sqrt(stack).reshape(len(crops), -1)
     vecs -= vecs.mean(axis=1, keepdims=True)
     norms = np.sqrt((vecs * vecs).sum(axis=1, keepdims=True))
@@ -1424,15 +1473,89 @@ def near_miss_agreement(records_a, records_b):
     return out
 
 
+def _promotion_container_veto(img, rec, names, template_meta):
+    """(name, score, rect) of a strictly larger footprint that
+    explains a near-miss promotion's pixels at least as well as
+    the promotion itself, or None.
+
+    The agreement bar (0.56/0.08) is far weaker than direct
+    acceptance, and its two passes are NOT independent for a
+    sub-rectangle of a bigger item: both geometries trial the
+    same sub-rect and repeat the same error. Pierre 2026-12-24:
+    the shaft-only 1x3 sub-rect of The Empty Roar (2x4) agreed
+    as Belmund's Bane 0.652 in two geometries and promoted —
+    a ~5 div pill on a 1 ex item — while the item's own full
+    rect scores 0.698 for The Empty Roar. So before a promotion
+    stands, every strictly-containing footprint placement on
+    the same grid (same cell size, origins shifted by whole
+    cells) is rescored exactly: if a bigger footprint's best
+    (a different name) reaches the promotion's score, the
+    pixels are better explained as part of that bigger item
+    and the sub-rect promotion is vetoed. The container itself
+    is NOT promoted — it never passed agreement — so the
+    outcome is a miss, never a different wrong pill.
+
+    The comparison allows a 0.02 tie band: the two scores come
+    from different footprints over the same pixels, and a
+    container within noise of the sub-rect's score explains
+    the WHOLE item at least as well as the sub-rect name
+    explains a part of it (on the resampled record of Pierre's
+    frame the container scored 0.648 against the promotion's
+    0.652 — a tie, not a win for the part)."""
+    fp = rec.get("footprint") or (0, 0)
+    if not fp[0] or not fp[1] or not template_meta:
+        return None
+    x, y, w, h = rec["rect"]
+    cell_w, cell_h = w / fp[0], h / fp[1]
+    if cell_w <= 0 or cell_h <= 0:
+        return None
+    by_fp: dict = {}
+    for meta in template_meta:
+        if not str(meta.get("category", "")).startswith("Unique"):
+            continue
+        fw, fh = meta.get("w", 1), meta.get("h", 1)
+        if fw < fp[0] or fh < fp[1] or fw * fh <= fp[0] * fp[1]:
+            continue
+        for dx in range(fw - fp[0] + 1):
+            for dy in range(fh - fp[1] + 1):
+                rect = (int(round(x - dx * cell_w)),
+                        int(round(y - dy * cell_h)),
+                        int(round(fw * cell_w)),
+                        int(round(fh * cell_h)))
+                if rect[0] < 0 or rect[1] < 0 \
+                        or rect[0] + rect[2] > img.width \
+                        or rect[1] + rect[3] > img.height:
+                    continue
+                if _slot_bg_fraction(img, rect) < 0.20:
+                    continue
+                by_fp.setdefault((fw, fh), []).append(rect)
+    for (fw, fh), rects in by_fp.items():
+        crops = [img.crop((r[0], r[1], r[0] + r[2], r[1] + r[3]))
+                 for r in rects]
+        for rect, best in zip(rects, _unique_best_batch(
+                crops, names, template_meta, (fw, fh))):
+            if best and best[0] != rec["name"] \
+                    and best[1] >= rec["score"] - 0.02:
+                return best[0], best[1], rect
+    return None
+
+
 def agreed_near_miss_slots(records_a, records_b, img,
-                           price_lookup):
+                           price_lookup, names=None,
+                           template_meta=None):
     """Slot dicts for agreed near-misses, navy-guarded on img.
 
     Same reward navy guard as the acceptance loop (true items
     sit on navy grid cells; the Mjölner decoration FP sat at
     navy 0.18 under a header band). Slots overlapping nothing —
     the caller dedupes against already-matched slots. Pure-ish
-    (reads img pixels only)."""
+    (reads img pixels only).
+
+    When names/template_meta are given, each promotion must
+    also survive the container veto
+    (_promotion_container_veto): a sub-rectangle of a larger
+    item whose own footprint explains the pixels at least as
+    well is not promoted."""
     slots = []
     for rec in near_miss_agreement(records_a, records_b):
         rect = rec["rect"]
@@ -1440,6 +1563,15 @@ def agreed_near_miss_slots(records_a, records_b, img,
             continue
         if _slot_bg_fraction(img, rect) < 0.20:
             continue
+        if names is not None and template_meta:
+            veto = _promotion_container_veto(
+                img, rec, names, template_meta)
+            if veto is not None:
+                print(f"[stash] near-miss promotion vetoed: "
+                      f"{rec['name']} at {rect} score "
+                      f"{rec['score']:.3f} — contained in "
+                      f"{veto[0]} {veto[1]:.3f} at {veto[2]}")
+                continue
         unit = price_lookup(rec["name"])
         slots.append({"rect": rect, "name": rec["name"],
                       "count": 1, "unit_value": unit,
@@ -3978,8 +4110,19 @@ def _scan_cells(cell_imgs, names, matrix, price_lookup,
                     # Dreadfist had only 2 of 4 cells detected — the
                     # item background isn't navy on every cell — and
                     # were skipped despite aligned scores 0.65/0.61
-                    # with wide margins, Pierre 2026-12-19.)
-                    if len(inside) < cols * rows * 0.5:
+                    # with wide margins, Pierre 2026-12-19.) The
+                    # requirement is capped at 3 cells: a thin
+                    # diagonal item (The Empty Roar, 2x4 — skull
+                    # head + long shaft) registers only 3 of its 8
+                    # cells as occupied (shaft cells are mostly
+                    # empty navy), so the 0.5 rule left it with NO
+                    # candidate at all while a 1x3 sub-rect of its
+                    # shaft promoted as Belmund's Bane (Pierre
+                    # 2026-12-24). The navy gate below and the
+                    # acceptance bars still guard the extra
+                    # candidates; trial cost stays bounded by the
+                    # initial-score top-64 / max_live rules.
+                    if len(inside) < min(cols * rows * 0.5, 3):
                         continue
                     if any(hits[j] is not None for j in inside):
                         if not reward:
@@ -4736,6 +4879,112 @@ def reward_grid_cluster(slots):
     return out
 
 
+def reward_search_region(slots, cell_pitch):
+    """Search bound for the reward geometries that follow a
+    confident first read of a window: (x0, y0, x1, y1) covering
+    the winning grid cluster's bounding box grown by one cell
+    pitch, or None when no cluster of >=3 slots forms.
+
+    Pierre 2026-12-24: "if the background is the problem, why
+    can't it only capture the reward window and the inventory
+    and forget about the rest?" The capture stays one
+    full-frame grab per press (the GGG boundary is about
+    captures; cropping the frame in memory is not), and slot
+    DETECTION stays full-region (cheap, and it is how the grid
+    is found) — but candidate generation does not have to
+    trial the whole frame. Once one geometry's matches chain
+    into a grid, later geometries only trial slots whose
+    centres fall inside this bound (plus the inventory
+    panel's slots — see slot_in_search_bound), so world
+    scenery stops paying refine/unique trials and a scenery
+    slot can no longer match at all, instead of being matched
+    first and dropped by reward_grid_cluster afterwards.
+    The build9 log showed the waste: ghost slots rejected at
+    (65,761), (88,712), (138,751), (1990,361) on a window
+    spanning ~x845-1700, and a directly-accepted scenery
+    match (Eventide Petals at (525,318)) that the post-hoc
+    cluster check failed to drop on the live press.
+
+    Clustering mirrors reward_grid_cluster (one window's
+    slots form a single cluster; the biggest wins, ties by
+    total value) with two differences that matter for a
+    BOUND, as opposed to a post-hoc drop:
+    - distances are EDGE gaps in units of the geometry's
+      true cell pitch, not origin distances in median slot
+      sizes: stacked multi-cell uniques sit >3 origin
+      pitches apart (Redflare Conduit -> Necromantle:
+      3.85 pitches origin-to-origin, ~1.1 edge-to-edge),
+      while the median-slot-size pitch is what chained the
+      (525,318) scenery match into Pierre's grid in the
+      first place (319px read as 2.2 "pitches" of 145);
+    - no bounding-box rescue: the +1 pitch growth is the
+      tolerance, so an edge item the chaining split off
+      still falls inside when it sits within one cell of
+      the grid (and a multi-cell item straddling the edge
+      is kept by its centre, like the stash-union fix's
+      grid test in overlay.stash_slots_on_reward_grid).
+
+    Conservative like the rest of this file: fewer than 3
+    clustered slots is not a grid (the codebase's sparse
+    bar), and the caller falls back to the unbounded scan —
+    today's exact behaviour. Pure — unit tested."""
+    slots = list(slots or [])
+    if len(slots) < 3 or not cell_pitch:
+        return None
+    parent = list(range(len(slots)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def edge_gap(a, b):
+        ax, ay, aw, ah = a["rect"]
+        bx, by, bw, bh = b["rect"]
+        gx = max(bx - (ax + aw), ax - (bx + bw), 0)
+        gy = max(by - (ay + ah), ay - (by + bh), 0)
+        return max(gx, gy) / cell_pitch
+
+    for i, a in enumerate(slots):
+        for j in range(i + 1, len(slots)):
+            if edge_gap(a, slots[j]) <= 3.2:
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[ri] = rj
+    clusters = {}
+    for i, s in enumerate(slots):
+        clusters.setdefault(find(i), []).append(s)
+    best = max(clusters.values(),
+               key=lambda cl: (len(cl),
+                               sum(s.get("total") or 0 for s in cl)))
+    if len(best) < 3:
+        return None
+    x0 = min(s["rect"][0] for s in best) - cell_pitch
+    y0 = min(s["rect"][1] for s in best) - cell_pitch
+    x1 = max(s["rect"][0] + s["rect"][2] for s in best) + cell_pitch
+    y1 = max(s["rect"][1] + s["rect"][3] for s in best) + cell_pitch
+    return (x0, y0, x1, y1)
+
+
+def slot_in_search_bound(rect, bound, keep_rects=()):
+    """True when a slot at `rect` may be trialed under
+    `bound` (from reward_search_region): its centre inside
+    the bound, or inside one of `keep_rects` — the inventory
+    panel's detected slots, which the smart scan prices
+    alongside the reward window and which are never bounded
+    out. A None bound keeps everything (the fallback: no
+    confident grid, unbounded scan). Pure — unit tested."""
+    if bound is None:
+        return True
+    cx = rect[0] + rect[2] / 2
+    cy = rect[1] + rect[3] / 2
+    if bound[0] <= cx <= bound[2] and bound[1] <= cy <= bound[3]:
+        return True
+    return any(kx <= cx <= kx + kw and ky <= cy <= ky + kh
+               for kx, ky, kw, kh in keep_rects or ())
+
+
 # --------------------------------------------------------------------------
 # Reward pill memory (cross-press stability, Pierre 2026-12-23)
 #
@@ -5035,6 +5284,13 @@ def scan_reward_window(img, names, matrix, price_lookup,
     _deadline = _scan_t0 + hard_cap if hard_cap else None
     _no_new_streak = 0
     _huge_slots = False  # >220 slots = false-slot explosion, no window
+    # Search bound (Pierre 2026-12-24, see reward_search_region):
+    # derived from the first geometry whose matches chain into
+    # a confident grid; later geometries then trial only slots
+    # inside it (plus the inventory panel's slots). None = not
+    # derived yet (or never confident) = today's unbounded scan.
+    _bound = None
+    _bound_keep: list = []
     for gi, geometry in enumerate(REWARD_GEOMETRIES):
         # OCR short-circuit (2026-12-20 log: OCR 0.31-0.42s with
         # printed-name hits, then 2.5-5.4s of icon geometries all
@@ -5154,6 +5410,15 @@ def scan_reward_window(img, names, matrix, price_lookup,
         slots = _dedup
         if len(slots) > 220:
             _huge_slots = True
+        if _bound is not None:
+            # Bound active: detection above stayed full-region,
+            # but only in-bound slots (grid region + inventory
+            # panel) reach candidate generation — generic pass,
+            # refine, gem and unique passes all trial from this
+            # list, so scenery slots cost nothing and can no
+            # longer match at all.
+            slots = [s for s in slots
+                     if slot_in_search_bound(s, _bound, _bound_keep)]
         _detect_s = time.monotonic() - _gt0
         if not slots:
             print(f"[timing] geometry {geometry}: no slots "
@@ -5198,6 +5463,36 @@ def scan_reward_window(img, names, matrix, price_lookup,
             if not any(_rect_overlap(rect, r) > 0.3
                        for r in occupied_rects):
                 occupied_rects.append(rect)
+        if _bound is None and len(matched) >= 3:
+            # First confident grid read: bound every later
+            # geometry to it (see reward_search_region). The
+            # inventory panel's detected slots ride along as
+            # keep-rects — the smart scan prices them beside
+            # the reward window, so they are never bounded out.
+            _bound = reward_search_region(matched, _pitch)
+            if _bound is not None:
+                _bound_keep = detect_inventory_slots(img)
+                print(f"[timing] reward search bound: "
+                      f"x {_bound[0]:.0f}-{_bound[2]:.0f}, "
+                      f"y {_bound[1]:.0f}-{_bound[3]:.0f} "
+                      f"(grid read by geometry {gi})")
+    if _bound is not None and matched:
+        # The geometry that derived the bound was itself
+        # unbounded: its own out-of-bound matches (a scenery
+        # slot it accepted before the grid was known) drop
+        # here, by the same centre test that bounds the later
+        # geometries — reward_grid_cluster below still runs
+        # as the second, coarser net, as before.
+        _in_bound = {id(s) for s in matched
+                     if slot_in_search_bound(s["rect"], _bound,
+                                             _bound_keep)}
+        for s in matched:
+            if id(s) not in _in_bound:
+                print(f"[reward] dropped out-of-bound match "
+                      f"{s.get('name')!r} at {s['rect']} "
+                      f"(bound x {_bound[0]:.0f}-{_bound[2]:.0f}, "
+                      f"y {_bound[1]:.0f}-{_bound[3]:.0f})")
+        matched = [s for s in matched if id(s) in _in_bound]
     if not occupied_rects:
         return empty
     # Cross-geometry near-miss agreement: two geometries are
@@ -5206,14 +5501,17 @@ def scan_reward_window(img, names, matrix, price_lookup,
     # near_miss_agreement for why no score/margin rule can do
     # this). Promoted slots join `matched` before count reading
     # (uniques are count 1, so they skip it via _needs_count).
+    _pl_t0 = time.monotonic()
     for _i in range(len(_geo_records)):
         for _j in range(_i + 1, len(_geo_records)):
             for _slot in agreed_near_miss_slots(
                     _geo_records[_i], _geo_records[_j], img,
-                    price_lookup):
+                    price_lookup, names=names,
+                    template_meta=template_meta):
                 if not any(_rect_overlap(_slot["rect"], m["rect"])
                            > 0.3 for m in matched):
                     matched.append(_slot)
+    _pl_agree = time.monotonic()
     # Pill memory: on the same grid, re-validate the previous
     # press's priced items this press's geometries missed and
     # merge the survivors BEFORE count reading, so they flow
@@ -5229,6 +5527,7 @@ def scan_reward_window(img, names, matrix, price_lookup,
             matched.extend(_kept)
         else:
             _mem_dropped = len(memory)
+    _pl_mem = time.monotonic()
     if matched:
         # Only stackables get count reading (uniques/gems/tablets
         # are count 1 by definition — see _needs_count).
@@ -5251,6 +5550,7 @@ def scan_reward_window(img, names, matrix, price_lookup,
             slot["count"] = counts.get(id(slot), 1)
             slot["total"] = (slot["unit_value"] * slot["count"]
                              if slot["unit_value"] is not None else 0.0)
+    _pl_counts = time.monotonic()
     # Header icons are not rewards: the Ritual Favours lock/
     # hourglass button above the grid matched as a 4.2 ex item
     # (Pierre 2026-12-21, image-41378af1). A lone 1x1 slot
@@ -5290,6 +5590,15 @@ def scan_reward_window(img, names, matrix, price_lookup,
         _mem_dropped,
         sum(1 for s in matched if not s.get("memory")
             and s["unit_value"] is not None))
+    # Post-loop sub-steps (agreement promotions / pill memory /
+    # count reading / finalize) were invisible in the timing
+    # lines — a first-press stall hunt (Pierre 2026-12-24,
+    # 20.17s press) had to rule them out by reading code.
+    print(f"[timing] reward post-loop: "
+          f"agreement={_pl_agree - _pl_t0:.2f}s "
+          f"memory={_pl_mem - _pl_agree:.2f}s "
+          f"counts={_pl_counts - _pl_mem:.2f}s "
+          f"finalize={time.monotonic() - _pl_counts:.2f}s")
     return {"matches": matches,
             "unmatched_cells": len(unrecognized),
             "occupied_cells": len(occupied_rects),

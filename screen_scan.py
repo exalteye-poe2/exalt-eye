@@ -519,7 +519,17 @@ def missing_printed_row_centers(matches):
     """Row centres where a printed list has a pitch gap (a row
     every OCR variant dropped: Lesser Jeweller, image-8eee1833,
     consensus 4 hits for 6 rows). Pitch = smallest row gap
-    (median breaks when half the rows are missing). Cap 4."""
+    (median breaks when half the rows are missing). Cap 4.
+    Interior gaps cannot see a dropped FIRST or LAST row (no
+    found row beyond it to gap against): the 2026-12-24
+    Runeshape panel dropped row 1, "1x Greater Jeweller's Orb",
+    in every variant and recovery never even targeted its band.
+    So after the interior centres, extrapolate one local pitch
+    above the first row and one below the last (adjacent gap =
+    local pitch, mixed-pitch panels differ top vs bottom). A
+    band only pills on a real dictionary match within 0.35
+    pitch of the centre, so a panel that truly starts/ends at
+    the found rows just wastes one bounded band OCR."""
     rows = sorted(m["rect"][1] + m["rect"][3] / 2
                   for m in matches or [] if m.get("rect"))
     if len(rows) < 3:
@@ -537,6 +547,13 @@ def missing_printed_row_centers(matches):
     for a, b in zip(rows, rows[1:]):
         gap = b - a
         others = [g for g in gaps if abs(g - gap) > 1]
+        if not others:
+            # Every gap identical: no evidence this gap hides
+            # extra rows (err defaulted to 0.0 and k=2 won by
+            # iteration order, planting phantom half-pitch
+            # centres on complete panels — and eating the cap
+            # before the edge centres below).
+            continue
         best = None
         for k in range(2, 6):
             implied = gap / k
@@ -551,6 +568,24 @@ def missing_printed_row_centers(matches):
         for i in range(1, best[1]):
             if len(out) < 4:
                 out.append(a + gap * i / best[1])
+    # Edge rows: one pitch beyond each end, interior centres
+    # keep priority under the cap. Local pitch = the adjacent
+    # gap, unless that gap is itself a multi-row gap (a near-
+    # integer multiple of the smallest gap), in which case the
+    # smallest gap is the pitch.
+    base = min(gaps)
+
+    def _edge_pitch(adjacent):
+        ratio = adjacent / base
+        if round(ratio) >= 2 and abs(ratio - round(ratio)) <= 0.18:
+            return base
+        return adjacent
+
+    top = rows[0] - _edge_pitch(gaps[0])
+    if top > 0 and len(out) < 4:
+        out.append(top)
+    if len(out) < 4:
+        out.append(rows[-1] + _edge_pitch(gaps[-1]))
     return out
 
 

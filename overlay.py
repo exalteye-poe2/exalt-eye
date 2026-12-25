@@ -32,12 +32,14 @@ from platform_linux import (GlobalClickWatcher, PynputHotkeyBackend,
 hotkey_backend = PynputHotkeyBackend()
 
 from update_check import VERSION as _APP_VERSION
+from update_check import bricked_notice as _bricked_notice
 from update_check import check_async_info as _check_update_async_info
 from desktop_shortcut import ensure_async as _ensure_shortcut_async
 import updater as _updater
+import remote_data
 from price_sources import (NinjaClient, TradeClient,
-                           TradeUnavailable, format_price, format_total_price,
-                           price_age_text)
+                           TradeUnavailable, apply_manifest, format_price,
+                           format_total_price, price_age_text)
 from screen_scan import ScanUnavailable, build_name_index, capture_origin, \
     capture_screen, \
     consensus_printed_matches, match_lines, merge_ocr_matches, \
@@ -1165,6 +1167,60 @@ def merge_retry_label_results(first, retry, img_width):
                    if t[2].startswith("Inventory:")]
     return (specs, unrec, totals, r_title, r_body)
 
+def stash_slots_on_reward_grid(stash_slots, reward_slots):
+    """Stash-pass priced slots that sit on the reward grid.
+
+    Bug 2026-12-24 (Pierre, Skill Gem tab): the stash pass priced
+    13 matches incl. an Uncut Skill Gem (Level 20), the press was
+    judged sparse/suspicious, and the reward retry replaced the
+    result — its own gem sweep read levels 16-19 only, so the
+    Level 20 gem the stash pass had already identified lost its
+    pill (the drawn labels come from the retry result alone).
+    The retry REPLACES the stash result by design (that is what
+    drops scenery false-matches), so the fix is a bounded union,
+    not a merge of everything: a stash-pass PRICED slot joins
+    the retry result only when its rect centre lies inside the
+    grid region the retry validated — the bounding box of the
+    retry's priced slots, grown by one cell pitch, so a grid
+    row the retry missed entirely (the Level 20 row directly
+    above the Level 19 row) still counts as on the grid — and
+    it does not overlap a retry slot (overlap > 0.3, the
+    near-miss promotion bound: same cell, no duplicate pill,
+    and a contradictory retry match on that cell wins). A
+    stash match detached from the grid (scenery false-match
+    outside the window) stays dropped, exactly as before.
+    Needs >=3 retry slots to call anything a validated grid
+    (the codebase's sparse bar). Deterministic: stash-pass
+    order preserved; candidates deduped against each other
+    the same way. Pure — unit tested."""
+    reward = [s for s in reward_slots or []
+              if s.get("rect") and s.get("unit_value") is not None]
+    if len(reward) < 3:
+        return []
+    sizes = sorted(max(s["rect"][2], s["rect"][3]) for s in reward)
+    pitch = sizes[len(sizes) // 2]
+    if not pitch:
+        return []
+    bx0 = min(s["rect"][0] for s in reward) - pitch
+    by0 = min(s["rect"][1] for s in reward) - pitch
+    bx1 = max(s["rect"][0] + s["rect"][2] for s in reward) + pitch
+    by1 = max(s["rect"][1] + s["rect"][3] for s in reward) + pitch
+    kept = []
+    for s in stash_slots or []:
+        rect = s.get("rect")
+        if not rect or s.get("unit_value") is None:
+            continue
+        if rect[0] < 0 or rect[1] < 0:
+            continue
+        cx, cy = rect[0] + rect[2] / 2, rect[1] + rect[3] / 2
+        if not (bx0 <= cx <= bx1 and by0 <= cy <= by1):
+            continue
+        if any(_rect_overlap(rect, r["rect"]) > 0.3
+               for r in reward + kept):
+            continue
+        kept.append(s)
+    return kept
+
 
 def classify_smart_scan(stash_slots, inventory_present, img_width,
                         inventory_slots=0, img_height=None):
@@ -1658,6 +1714,14 @@ def exchange_lines(ninja, hotkeys: dict | None = None) -> list[str]:
     return lines
 
 
+# Serializes _ensure_templates across the prewarm thread and the
+# scan workers: the cold build (icon download + template build +
+# unique prewarm) must happen exactly once — callers that arrive
+# while it runs wait, then reuse the cached result, instead of
+# racing a second build inside a scan (Pierre 2026-12-24).
+_TEMPLATES_LOCK = threading.Lock()
+
+
 class Overlay:
     BG = "#14100c"
     FG = "#e8dcc3"
@@ -1697,9 +1761,10 @@ class Overlay:
         self._auto_hide_after_id = None
         self._panel_bounds = None
         self._click_watcher = None
-        # Prewarm in background: prices + cached templates, so the first
-        # scan doesn't pay network/template costs. Never downloads icons
-        # unprompted — only loads them if a previous scan fetched them.
+        # Prewarm in background: prices + the FULL template ensure
+        # (icon download + template build + unique matrices), so
+        # the first scan doesn't pay those costs inline. It runs
+        # quietly (no panel) because the window doesn't exist yet.
         threading.Thread(target=self._prewarm, daemon=True).start()
 
         _log_display_session()
@@ -1743,12 +1808,30 @@ class Overlay:
             self._click_watcher.start()
 
 
-    def _ensure_templates(self, title):
-        """Templates with metadata; downloads icons if manifest is
-        stale (version bump / weekly refresh). ensure_icons is a
-        no-op file check when fresh, so calling it every scan is
-        cheap and guarantees new icon sets actually apply."""
+    def _ensure_templates(self, title, quiet=False):
+        """Templates with metadata, built exactly once.
+
+        Locked (module _TEMPLATES_LOCK): the prewarm thread and
+        the scan workers (inventory + icon pass call this in
+        parallel on the same press) must not each run the cold
+        build — the loser waits for the winner's build, then
+        returns the cached templates. quiet=True (startup
+        prewarm, window not built yet) suppresses the panel
+        progress messages."""
+        with _TEMPLATES_LOCK:
+            return self._ensure_templates_locked(title, quiet)
+
+    def _ensure_templates_locked(self, title, quiet=False):
+        """_ensure_templates under _TEMPLATES_LOCK. Downloads
+        icons if manifest is stale (version bump / weekly
+        refresh). ensure_icons is a no-op file check when fresh,
+        so calling it every scan is cheap and guarantees new
+        icon sets actually apply."""
+        _et0 = time.monotonic()
+
         def progress(done, total, note):
+            if quiet:
+                return
             if total:
                 self.show(title, f"Downloading icon database… "
                                  f"{done}/{total}\n(one-time, "
@@ -1765,12 +1848,21 @@ class Overlay:
                 len(self._templates[0]) != len(manifest["items"]) or \
                 getattr(self, "_templates_version", None) != manifest.get("version"):
             self._templates_version = manifest.get("version")
-            self.show(title, "Preparing icon templates…")
+            if not quiet:
+                self.show(title, "Preparing icon templates…")
             self._templates = load_templates_with_meta(manifest)
             names, _matrix, _coarse, metas = self._templates
             # Build unique/gem matrices now (download/reload path),
             # not mid-scan; also makes parallel stash+inventory safe.
             prewarm_uniques(names, metas)
+        _dt = time.monotonic() - _et0
+        if _dt > 1.0:
+            # The cold path (icon download and/or template build)
+            # is the one place a scan can silently lose 10s+;
+            # keep it visible in the console (Pierre 2026-12-24:
+            # first press of a fresh build paid ~14s here,
+            # unaccounted by every other timing line).
+            print(f"[timing] ensure templates (cold): {_dt:.2f}s")
         return self._templates
 
     def _prewarm(self):
@@ -1792,12 +1884,21 @@ class Overlay:
                 pass
         def templates():
             try:
-                manifest = _load_manifest()
-                if manifest and _manifest_fresh(manifest,
-                                                self.cfg["league"]):
-                    self._templates = load_templates_with_meta(manifest)
-                    names, _m, _c, metas = self._templates
-                    prewarm_uniques(names, metas)
+                # Full ensure at startup, quietly: icon download +
+                # template build + unique prewarm move OUT of the
+                # first scan. The old fresh-manifest-only load did
+                # nothing on a fresh install (no manifest on disk
+                # yet), so the first press paid everything inline
+                # (build8 Favours press 1: icon_done 20.17s vs
+                # 6.10s warm, Pierre 2026-12-24) — and even when
+                # it did load, it left _templates_version /
+                # _templates_checked_at unset, so the first press
+                # redid the version-check build anyway. Going
+                # through _ensure_templates sets all of that state
+                # consistently, and its lock makes a press that
+                # lands mid-prewarm wait for this build instead
+                # of racing a duplicate.
+                self._ensure_templates("Exalt Eye", quiet=True)
             except Exception:  # noqa: BLE001 - first scan will load
                 pass
         for fn in (prices, templates):
@@ -2008,6 +2109,9 @@ class Overlay:
             # Near-miss agreement is per-screenshot: never let a
             # previous Ctrl+F's stash pass corroborate this one.
             self._last_near_misses = []
+            # Same for the stash-pass priced slots a reward retry
+            # may union back (stash_slots_on_reward_grid).
+            self._last_stash_slots = []
             # Raw OCR lines of the speculative printed probe
             # (filled by _left_panel_printed_matches): the
             # Favours fast-routing check reads the window
@@ -2360,16 +2464,24 @@ class Overlay:
                     # Icon pass is skipped for printed panels, so
                     # this costs no extra wall time there.
                     try:
+                        _index = self._name_index[1] \
+                            if self._name_index else \
+                            build_name_index(ninja.categories)
                         full = match_lines(
-                            ocr_image_line_boxes(img),
-                            self._name_index[1]
-                            if self._name_index else
-                            build_name_index(ninja.categories))
-                        ocr_state["matches"] = \
-                            consensus_printed_matches(
-                                [ocr_state["matches"],
-                                 left_panel_matches(full, img.width)],
-                                img.width)
+                            ocr_image_line_boxes(img), _index)
+                        merged = consensus_printed_matches(
+                            [ocr_state["matches"],
+                             left_panel_matches(full, img.width)],
+                            img.width)
+                        # The probe's missing-row recovery ran
+                        # on probe geometry alone; a row dropped
+                        # by BOTH passes (Lesser Jeweller's Orb,
+                        # 2026-12-24) gets its band attempt here,
+                        # on the merged geometry, like the
+                        # full-screen path below already does.
+                        ocr_state["matches"] = merge_ocr_matches(
+                            merged, ocr_missing_printed_rows(
+                                img, merged, _index))
                     except Exception as e:  # noqa: BLE001
                         print(f"[ocr] full-screen merge failed: {e!r}")
                     ocr_state["seconds"] = time.monotonic() - _ot0
@@ -2551,7 +2663,8 @@ class Overlay:
             if icon_result and _stash_nm:
                 _promoted = agreed_near_miss_slots(
                     _stash_nm, icon_result.get("near_misses") or [],
-                    img, ninja.lookup)
+                    img, ninja.lookup, names=names,
+                    template_meta=metas)
                 _kept = []
                 # Promotions must land ON the reward grid the
                 # icon pass priced: a promoted slot detached
@@ -2594,6 +2707,49 @@ class Overlay:
                         m["total"] for m in icon_result["matches"])
                     matches = merge_scan_matches(
                         ocr_matches, icon_result["matches"])
+            # Stash-pass union (Pierre 2026-12-24, Skill Gem
+            # tab): this pass may be the smart-scan RETRY
+            # replacing a stash result that already priced
+            # items this sweep missed (the stash pass counted
+            # an Uncut Skill Gem (Level 20); the reward gem
+            # sweep read levels 16-19 only, and the drawn
+            # result came from the retry alone — the Level 20
+            # pill vanished). Union back the stash-priced
+            # slots that sit on THIS pass's validated grid;
+            # detached/scenery stash matches stay dropped
+            # (stash_slots_on_reward_grid).
+            _stash_union_src = getattr(self, "_last_stash_slots",
+                                       None)
+            if icon_result and _stash_union_src:
+                _union = stash_slots_on_reward_grid(
+                    _stash_union_src, icon_result.get("slots") or [])
+                if _union:
+                    icon_result["slots"].extend(_union)
+                    _agg = {m["name"]: m
+                            for m in icon_result["matches"]}
+                    for _slot in _union:
+                        _e = _agg.get(_slot["name"])
+                        if _e is None:
+                            _agg[_slot["name"]] = {
+                                "name": _slot["name"], "count": 1,
+                                "unit_value": _slot["unit_value"],
+                                "total": _slot["total"],
+                                "score": _slot["score"]}
+                        else:
+                            _e["count"] += 1
+                            _e["total"] += _slot["total"]
+                            _e["score"] = min(_e["score"],
+                                               _slot["score"])
+                    icon_result["matches"] = sorted(
+                        _agg.values(), key=lambda m: -m["total"])
+                    icon_result["total_value"] = sum(
+                        m["total"] for m in icon_result["matches"])
+                    matches = merge_scan_matches(
+                        ocr_matches, icon_result["matches"])
+                    print(f"[scan] stash-pass union: kept "
+                          f"{len(_union)} priced slot(s) on the "
+                          f"reward grid: "
+                          + ", ".join(s["name"] for s in _union))
             if len(matches) < min_matches:
                 if not report_empty:
                     # Empty, or sparse smart-scan retry: don't draw,
@@ -2886,6 +3042,16 @@ class Overlay:
             # Stash-side matches only (inventory excluded): smart
             # scan uses it to retry reward when a "stash" result
             # priced nothing but the inventory (2026-12-22).
+            # Priced stash-side slots of this pass: a reward
+            # retry on the same screenshot unions back the ones
+            # sitting on its validated grid (see
+            # stash_slots_on_reward_grid), so a stash-priced
+            # item the retry's own sweep missed keeps its pill.
+            self._last_stash_slots = (
+                [s for s in result.get("slots", [])
+                 if s.get("rect")
+                 and s.get("unit_value") is not None]
+                if result else [])
             self._last_stash_priced = (len(result["matches"])
                                        if result else 0)
             self._last_stash_inset_column = \
@@ -3492,7 +3658,18 @@ class Overlay:
         print("  Scan results also hide on "
               + (" + ".join(bits) if bits else "the Hide keybind")
               + ". Ctrl+C in this console quits.")
-        _check_update_async_info(self._on_update_notice)
+        _bricked = _bricked_notice(
+            remote_data.current().get("bricked_builds"))
+        if _bricked is not None:
+            # This build is on the remote bricked list: its
+            # auto-update cannot be trusted, so the normal check
+            # (and its one-click prompt) is skipped entirely —
+            # the notice tells the user to reinstall once by
+            # hand, and the settings window shows it too.
+            self._update_notice = _bricked
+            print(f"[update] {_bricked}")
+        else:
+            _check_update_async_info(self._on_update_notice)
         _ensure_shortcut_async(self.cfg, self._mark_shortcut_done,
                                icon=APP_DIR / "logo.png")
         self.root.after(2500, self._cleanup_update_backup)
@@ -3500,4 +3677,12 @@ class Overlay:
 
 
 if __name__ == "__main__":
+    # Resolve the remote data manifest (league / poe.ninja wiring)
+    # before anything prices: remote fetch (3s cap) -> disk cache
+    # -> bundled. Never raises; prints one [data] line.
+    _manifest, _manifest_source = remote_data.load_startup()
+    apply_manifest(_manifest)
+    # Fresh installs (no config.json yet) start on the manifest's
+    # league; an existing config.json keeps the user's league.
+    DEFAULT_CONFIG["league"] = _manifest["default_league"]
     Overlay(load_config()).run()
