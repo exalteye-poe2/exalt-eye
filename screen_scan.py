@@ -63,7 +63,17 @@ _pytesseract_missing = False
 
 
 class ScanUnavailable(Exception):
-    """Screenshot/OCR couldn't run; message is shown to the user as-is."""
+    """Screenshot/OCR couldn't run; message is shown to the user as-is.
+
+    `reason` is a short machine-readable failure class set by the
+    capture layer ("no-pillow", "grab-failed", "empty-frame",
+    "blank-frame", "backend-missing") so a pasted console log can
+    be classified in support without parsing the prose message.
+    Raisers outside the capture layer leave the default."""
+
+    def __init__(self, message="", reason="unknown"):
+        super().__init__(message)
+        self.reason = reason
 
 
 # --------------------------------------------------------------------------
@@ -537,7 +547,17 @@ def missing_printed_row_centers(matches):
     """Row centres where a printed list has a pitch gap (a row
     every OCR variant dropped: Lesser Jeweller, image-8eee1833,
     consensus 4 hits for 6 rows). Pitch = smallest row gap
-    (median breaks when half the rows are missing). Cap 4."""
+    (median breaks when half the rows are missing). Cap 4.
+    Interior gaps cannot see a dropped FIRST or LAST row (no
+    found row beyond it to gap against): the 2026-12-24
+    Runeshape panel dropped row 1, "1x Greater Jeweller's Orb",
+    in every variant and recovery never even targeted its band.
+    So after the interior centres, extrapolate one local pitch
+    above the first row and one below the last (adjacent gap =
+    local pitch, mixed-pitch panels differ top vs bottom). A
+    band only pills on a real dictionary match within 0.35
+    pitch of the centre, so a panel that truly starts/ends at
+    the found rows just wastes one bounded band OCR."""
     rows = sorted(m["rect"][1] + m["rect"][3] / 2
                   for m in matches or [] if m.get("rect"))
     if len(rows) < 3:
@@ -555,6 +575,13 @@ def missing_printed_row_centers(matches):
     for a, b in zip(rows, rows[1:]):
         gap = b - a
         others = [g for g in gaps if abs(g - gap) > 1]
+        if not others:
+            # Every gap identical: no evidence this gap hides
+            # extra rows (err defaulted to 0.0 and k=2 won by
+            # iteration order, planting phantom half-pitch
+            # centres on complete panels — and eating the cap
+            # before the edge centres below).
+            continue
         best = None
         for k in range(2, 6):
             implied = gap / k
@@ -569,6 +596,24 @@ def missing_printed_row_centers(matches):
         for i in range(1, best[1]):
             if len(out) < 4:
                 out.append(a + gap * i / best[1])
+    # Edge rows: one pitch beyond each end, interior centres
+    # keep priority under the cap. Local pitch = the adjacent
+    # gap, unless that gap is itself a multi-row gap (a near-
+    # integer multiple of the smallest gap), in which case the
+    # smallest gap is the pitch.
+    base = min(gaps)
+
+    def _edge_pitch(adjacent):
+        ratio = adjacent / base
+        if round(ratio) >= 2 and abs(ratio - round(ratio)) <= 0.18:
+            return base
+        return adjacent
+
+    top = rows[0] - _edge_pitch(gaps[0])
+    if top > 0 and len(out) < 4:
+        out.append(top)
+    if len(out) < 4:
+        out.append(rows[-1] + _edge_pitch(gaps[-1]))
     return out
 
 
@@ -795,6 +840,26 @@ def _foreground_monitor_bbox():
     return None
 
 
+def _capture_fail(reason, message):
+    """Log the typed failure class, then raise ScanUnavailable.
+
+    Diagnostics only (Scalpel-review #4C): support reads pasted
+    console logs, and the prose message alone made every capture
+    failure look alike."""
+    print(f"[capture] failed reason={reason}: "
+          f"{str(message).splitlines()[0] if message else ''}")
+    raise ScanUnavailable(message, reason=reason)
+
+
+def _looks_blank(img) -> bool:
+    """True for an all-black frame (a blocked capture can return
+    black instead of raising)."""
+    try:
+        return img.convert("L").getextrema()[1] < 5
+    except Exception:  # noqa: BLE001 - never block a real screenshot
+        return False
+
+
 def capture_screen():
     """One screenshot of the monitor the game is on (PIL RGB).
 
@@ -806,20 +871,27 @@ def capture_screen():
     try:
         from PIL import ImageGrab
     except ImportError as e:
-        raise ScanUnavailable(
+        _capture_fail(
+            "no-pillow",
             "Pillow is not installed (needed for the screenshot).\n"
-            "Run:  pip install -r requirements.txt") from e
+            "Run:  pip install -r requirements.txt")
     bbox = _env_monitor_bbox() or _foreground_monitor_bbox()
     try:
         img = ImageGrab.grab(bbox=bbox, all_screens=True) \
             if bbox else ImageGrab.grab()
     except Exception as e:  # noqa: BLE001 - surface any grab failure
-        raise ScanUnavailable(f"Screenshot failed: {e}") from e
+        _capture_fail("grab-failed", f"Screenshot failed: {e}")
     if img is None:
-        raise ScanUnavailable("Screenshot returned nothing — is the game "
-                              "in exclusive fullscreen? Use Windowed "
-                              "Fullscreen / Borderless.")
+        _capture_fail("empty-frame",
+                      "Screenshot returned nothing — is the game "
+                      "in exclusive fullscreen? Use Windowed "
+                      "Fullscreen / Borderless.")
     img = img.convert("RGB")
+    if _looks_blank(img):
+        # Diagnostics only: the frame is returned as before, but
+        # the log now says WHY the scan found nothing.
+        print("[capture] warning: blank frame (reason=black-frame)"
+              " — the screenshot is all black")
     CAPTURE_ORIGIN = (bbox[0], bbox[1]) if bbox else (0, 0)
     CAPTURE_SIZE = img.size
     print(f"[capture] monitor {img.size[0]}x{img.size[1]} "
