@@ -268,7 +268,11 @@ def test_label_draw_right_edges_flush():
     x770-852, 1.77 pill x789-852 — right edges already flush,
     lefts differ by the star width. Lock it in through the real
     LabelOverlay.draw with a fake canvas: same spec_x, different
-    text widths -> anchor 'se', pill rect right edges identical."""
+    text widths -> pill rect right edges identical. Since
+    2026-12-26 the draw renders fragments (number only, orb
+    icon after it), so the fake's widths key on the DRAWN
+    fragments ("★ 1.85" / "1.77", unit words dropped) and its
+    bbox honours the 'sw' anchor the fragments are placed with."""
     import overlay
 
     class FakeWin:
@@ -286,10 +290,11 @@ def test_label_draw_right_edges_flush():
         def winfo_viewable(self): return 1
 
     class FakeCanvas:
-        WIDTHS = {"★ 1.85 div": 82, "1.77 div": 63}
+        WIDTHS = {"★ 1.85": 62, "1.77": 43}
 
         def __init__(self):
-            self.texts, self.rects, self._next = {}, [], 0
+            self.texts, self.rects, self.images = {}, [], []
+            self._next = 0
 
         def delete(self, *_a): pass
         def tag_lower(self, *_a): pass
@@ -305,8 +310,20 @@ def test_label_draw_right_edges_flush():
             return self._next
 
         def bbox(self, tid):
-            x, y, text, _anchor = self.texts[tid]
-            return (x - self.WIDTHS[text], y - 20, x, y)
+            x, y, text, anchor = self.texts[tid]
+            w = self.WIDTHS[text]
+            if anchor == "sw":
+                return (x, y - 20, x + w, y)
+            return (x - w, y - 20, x, y)
+
+        def move(self, tid, dx, dy):
+            x, y, text, anchor = self.texts[tid]
+            self.texts[tid] = (x + dx, y + dy, text, anchor)
+
+        def create_image(self, x, y, **_kw):
+            self._next += 1
+            self.images.append((x, y))
+            return self._next
 
         def create_rectangle(self, x0, y0, x1, y1, **_kw):
             self._next += 1
@@ -319,7 +336,10 @@ def test_label_draw_right_edges_flush():
     lo._ensure_window = lambda: None
     lo.draw([(850, 300, "★ 1.85 div", "#ffd75e"),
              (850, 408, "1.77 div", "#ffd75e")])
-    assert [t[3] for t in lo.canvas.texts.values()] == ["se", "se"]
+    # One fragment per pill, drawn text has no unit word.
+    assert [t[2] for t in lo.canvas.texts.values()] \
+        == ["★ 1.85", "1.77"]
+    assert [t[3] for t in lo.canvas.texts.values()] == ["sw", "sw"]
     assert len(lo.canvas.rects) == 2, lo.canvas.rects
     # Right sides one pixel column; lefts differ (star width).
     assert lo.canvas.rects[0][2] == lo.canvas.rects[1][2] == 854
@@ -618,7 +638,11 @@ def test_left_panel_raven_quest_text_and_missing_row():
     assert "Raven's Reflection" not in names,names
     assert len(got)==4,got
     centers=screen_scan.missing_printed_row_centers(got)
-    assert len(centers)==2 and abs(centers[0]-361)<8,centers
+    # Interior gap centres first (361 = the dropped Lesser row);
+    # since 2026-12-24 the list also extrapolates one pitch past
+    # each end (a dropped FIRST/LAST row has no gap to detect),
+    # still capped at 4.
+    assert abs(centers[0]-361)<8 and len(centers)<=4,centers
     # Band recovery with injected OCR reads the Lesser row.
     from PIL import Image
     img=Image.new("RGB",(3440,1440),(200,190,170))

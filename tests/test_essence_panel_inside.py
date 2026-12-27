@@ -87,13 +87,15 @@ def test_book_slots_have_no_panel_bound():
     # Book column base: longest line right 750 + 44 - 6 = 788.
     # Since 2026-12-23 the drawn column shifts right when
     # the widest pill would cover the longest line — here
-    # "★ 2.8 chaos" (~105px) would start at 683 < 750 — so
-    # the specs share one column right of the base and
-    # every pill starts right of the text end (see
-    # _printed_clear_of_text). Still no bound element.
+    # "★ 2.8 chaos" (~85px drawn since 2026-12-26's number
+    # + icon rendering; ~105px with the unit word) would
+    # start at 703 < 750 — so the specs share one column
+    # right of the base and every pill starts right of the
+    # text end (see _printed_clear_of_text). Still no
+    # bound element.
     xs = {sp[0] for sp in specs}
     assert len(xs) == 1 and xs.pop() > 750 + 38, specs
-    for sp, wdt in zip(specs, (105, 90, 90)):
+    for sp, wdt in zip(specs, (85, 62, 62)):
         assert sp[0] - wdt >= 750, (sp, wdt)
     assert all(sp[5] == "panel-right" for sp in specs), specs
 

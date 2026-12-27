@@ -37,9 +37,13 @@ import overlay
 W, H = 3440, 1440
 PANEL_L, PANEL_R = 1105, 1817
 RATES = {"chaos": 27.6, "exalted": 310.0}
-# Pill widths in row order ("11 ex", "0.79 ex", "2.1 ex",
-# "0.12 ex", "★ 1.4 chaos") at 13pt bold incl. padding.
-WIDTHS = (55, 62, 55, 62, 105)
+# Pill widths in row order ("11 [ex icon]", "0.79 [icon]",
+# "2.1 [icon]", "0.12 [icon]", "★ 1.4 [chaos icon]") at
+# 13pt bold incl. padding and the orb icon after the
+# number (Pierre 2026-12-26: number + icon rendering —
+# the unit word is no longer drawn, so every pill is
+# narrower than the old word-only widths 55/62/55/62/105).
+WIDTHS = (53, 60, 53, 60, 83)
 
 
 def _row(name, x, y, w, total, h=30):
@@ -137,9 +141,9 @@ def _check_scene(rows, star_idx, widths=WIDTHS):
 
 def test_priestess_column_flush_with_panel_right():
     # Star on the longest row (Enhancement, as screenshotted):
-    # its pill [1706, 1811] clears its own icon (ends 1705)
-    # by 1px — the panel border, not the text end, is what
-    # makes the wide star pill safe.
+    # its pill [1728, 1811] (number + icon rendering) clears
+    # its own icon (ends 1705) — the panel border, not the
+    # text end, is what makes the wide star pill safe.
     _check_scene(_priestess_rows(), star_idx=4)
 
 
@@ -147,20 +151,25 @@ def test_priestess_star_on_short_row_also_clears():
     # Star on the shortest row (Abyss): the wide pill still
     # ends at the shared right edge and clears every row.
     _check_scene(_priestess_rows(star_on_first=True),
-                 star_idx=0, widths=(105, 62, 55, 62, 55))
+                 star_idx=0, widths=(83, 60, 53, 60, 53))
 
 
 def _runeshape_rows():
     # Pierre 2026-12-23 (Runeshape book open in a map,
     # 3440x1440, screenshot displayed at 2000x836): panel
     # right edge ~775 native, the "1x Chaos Orb" line ends
-    # ~757, and its "★ 1.0 chaos" pill (~112 wide) spanned
+    # ~757, and its "★ 1.0 chaos" pill (~112 wide with the
+    # unit word drawn, pre-2026-12-26 rendering) spanned
     # ~662-774 — the row read "1x Chao", the pill hid the
     # rest of the name. The border-flush anchor (757 + 38)
     # never accounted for pill WIDTH: a wide pill grows
     # left past the text end on narrow panels. Rates are
     # picked so the pills read exactly as in the
-    # screenshot: 12 ex / 10 ex / ★ 1.0 chaos.
+    # screenshot: 12 ex / 10 ex / ★ 1.0 chaos. Drawn widths
+    # below are the number + icon rendering (~92 for the
+    # star pill: narrower, but still wide enough at the
+    # base anchor to cover the text end — the shift logic
+    # is still what saves the row).
     return [_row("Blacksmith's Whetstone", 146, 100, 585,
                  12 / 310.0),
             _row("Protective Alloy", 370, 142, 361,
@@ -175,9 +184,10 @@ def test_runeshape_wide_star_pill_clears_text():
     # Base column unchanged at slot level: 757 + 44 - 6.
     assert {s["rect"][0] for s in slots} == {795}, slots
     # The bug, in arithmetic: at the base anchor the real
-    # 112px star pill would start at 683, left of the 757
-    # text end — it covered "os Orb".
-    assert 795 - 112 < 757
+    # ~92px star pill (number + icon rendering) would start
+    # at 703, left of the 757 text end — it would cover
+    # "os Orb".
+    assert 795 - 92 < 757
     specs = overlay.label_specs(
         slots, {"chaos": 20.0, "exalted": 310.0},
         highlight_best=True)
@@ -188,9 +198,9 @@ def test_runeshape_wide_star_pill_clears_text():
     # by label_specs (see _printed_clear_of_text).
     xs = {sp[0] for sp in specs}
     assert len(xs) == 1 and xs.pop() > 795, specs
-    # Drawn with the screenshot's real widths, no pill
+    # Drawn with the new rendering's real widths, no pill
     # covers any row's text...
-    pills = _drawn_pills(specs, (56, 56, 112))
+    pills = _drawn_pills(specs, (56, 56, 92))
     for pill in pills:
         for row in rows:
             assert not _intersects(pill, row["rect"]), \
