@@ -507,17 +507,234 @@ _PILL_GLYPH_W = {"★": 17.0, " ": 5.5, ".": 5.5, "·": 5.5,
                  "i": 4.5, "v": 8.5, "<": 9.5, ">": 9.5}
 
 
+# Currency orb icons in price pills (Pierre 2026-12-26).
+# First form: orb at the left inside the pill, unit word
+# still drawn. Pierre, same day, on the build-13 live test:
+# "what if instead of typing the chaos on the right of the
+# pill we just put the icon? that would make it fit better
+# no?" — so the pill now renders the NUMBER ONLY plus the
+# orb of the currency it is denominated in, AFTER the
+# number: "1.98 div" draws as "1.98 [divine orb]", "11
+# chaos" as "11 [chaos orb]". The unit word is never drawn.
+# The internal spec text keeps its unit everywhere (pricing,
+# pill_currency parsing, logs, panel text) — only the RENDER
+# drops it. Dual totals keep one icon per amount ("Stash:
+# 12 chaos · 154 ex" draws "Stash: 12 [chaos] · 154 [ex]").
+# "?" and plain-label pills have no amount and draw
+# unchanged. The icon files are the poe.ninja set already
+# in icons/ (the template cache stash_scan maintains;
+# shipped beside the exe, refreshed at runtime).
+_PILL_CURRENCY_ICONS = {"div": "divine-orb.webp",
+                        "chaos": "chaos-orb.webp",
+                        "ex": "exalted-orb.webp"}
+# Extra width one amount's icon strip needs at capture
+# scale 1.0: one pad of gap after the number + the icon
+# edge (pill height ~18px at 13pt, icon = height - 4).
+# Overestimating is the safe direction (see
+# printed_pill_width).
+_PILL_ICON_EXTRA_W = 24.0
+
+
+def pill_currency(text):
+    """Currency unit a pill's text is denominated in
+    ("div" / "chaos" / "ex"), or None for "?" / plain
+    labels with no amount. The denomination is the first
+    "<amount> <unit>" pair: tokens are scanned for a unit
+    word whose previous token looks like an amount ("12",
+    "1.4", "<0.01"). Pure — tested."""
+    if not text:
+        return None
+    tokens = text.replace("·", " ").split()
+    for i in range(1, len(tokens)):
+        if tokens[i] in _PILL_CURRENCY_ICONS:
+            prev = tokens[i - 1]
+            if prev[0].isdigit() or prev.startswith("<"):
+                return tokens[i]
+    return None
+
+
+# Pill EDGE (border) colour, coded by denomination
+# (Pierre 2026-12-26): with the unit word gone, the border
+# is what tells currencies apart at a glance — exalted in
+# dark gold (deep bronze-gold), chaos in gold, divine in
+# white gold (pale silvery gold). "?" and plain-label
+# pills keep the standard border (#c8a24a): the helper
+# returns None for them and the draw falls back.
+_PILL_EDGE_COLORS = {"ex": "#8C6A1D",
+                     "chaos": "#D4AF37",
+                     "div": "#E9E2C8"}
+
+
+def pill_edge_color(text):
+    """Border colour for a pill's spec text, by its
+    denomination (pill_currency — a dual total takes its
+    headline, first, unit). None for "?" / plain labels,
+    whose border is unchanged. Pure — tested."""
+    cur = pill_currency(text)
+    return _PILL_EDGE_COLORS.get(cur) if cur else None
+
+
+# Pill EDGE WIDTH, also coded by denomination (Pierre
+# 2026-12-26, build 14 live test): the colours alone
+# were still hard to tell apart, so the border steps up
+# with the tier — exalted stays 1px, chaos gets 2px,
+# divine 3px. Widths are ABSOLUTE per denomination:
+# they do NOT scale down with the grid pill font step
+# (differentiation is the point); only the capture/tk
+# scaling that applies to everything applies on top.
+# Same None contract as the colour helper.
+_PILL_EDGE_WIDTHS = {"ex": 1,
+                     "chaos": 2,
+                     "div": 3}
+
+
+def pill_edge_width(text):
+    """Border width (px) for a pill's spec text, by its
+    denomination (pill_currency — a dual total takes its
+    headline, first, unit). None for "?" / plain labels,
+    whose border is unchanged. Pure — tested."""
+    cur = pill_currency(text)
+    return _PILL_EDGE_WIDTHS.get(cur) if cur else None
+
+
+def pill_render_segments(text):
+    """Split a pill's spec text into drawn fragments:
+    [(fragment, currency_or_None), ...]. Each "<amount>
+    <unit>" pair (same token rule as pill_currency)
+    contributes the text up to the amount — the unit word
+    is dropped, its orb icon is drawn right after the
+    fragment instead. Any other text (labels, the ★
+    prefix, " · " separators) rides along inside the
+    fragments. A text with no amount yields one plain
+    fragment. Joining the fragments gives the drawn text
+    (pill_render_text). Pure — tested."""
+    if not text:
+        return []
+    segments = []
+    start = 0            # char offset of current fragment
+    prev_end = None      # end offset of the previous token
+    prev_amount = False  # previous token looks like an amount
+    i, n = 0, len(text)
+    while i < n:
+        j = text.find(" ", i)
+        if j == -1:
+            j = n
+        token = text[i:j]
+        if token in _PILL_CURRENCY_ICONS and prev_amount:
+            segments.append((text[start:prev_end], token))
+            start = j
+            prev_amount = False
+        else:
+            prev_amount = bool(token) and (
+                token[0].isdigit() or token.startswith("<"))
+        prev_end = j
+        i = j + 1
+    tail = text[start:].rstrip()
+    if tail:
+        segments.append((tail, None))
+    return segments or [(text, None)]
+
+
+def pill_render_text(text):
+    """The text actually drawn for a pill: the spec text
+    with unit words dropped (the orb icons carry the
+    units). Pure — tested."""
+    return "".join(frag for frag, _cur
+                   in pill_render_segments(text))
+
+
+def pill_icon_extra(text, s=1.0):
+    """Extra pill width (px) for the currency orb icons +
+    gaps at capture scale s: one strip per amount in the
+    text (a dual total carries two); 0 when the pill has
+    no amount. Mirrors the draw (gap = one pad, icon edge
+    ~ pill height - 4). Pure — tested."""
+    count = sum(1 for _frag, cur in pill_render_segments(text)
+                if cur)
+    if not count:
+        return 0.0
+    return count * _PILL_ICON_EXTRA_W \
+        * min(1.0, max(0.6, s))
+
+
+def _pill_glyph_w(text):
+    """Glyph-estimate sum (px at 13pt) of a pill's DRAWN
+    text — unit words already dropped."""
+    return sum(10.5 if ch.isdigit()
+               else _PILL_GLYPH_W.get(ch, 9.5)
+               for ch in pill_render_text(text))
+
+
 def printed_pill_width(text, s=1.0):
     """Estimated drawn width (px, padding included) of a
-    printed-list pill at capture scale s. The draw scales
-    the pill font by capture height clamped to [0.6, 1.0]
-    (1440p = 1.0); the estimate scales the same way.
+    printed-list pill at capture scale s, for the number +
+    icon rendering. The draw scales the pill font by
+    capture height clamped to [0.6, 1.0] (1440p = 1.0);
+    the estimate scales the same way. Pure — tested."""
+    scale = min(1.0, max(0.6, s))
+    w = 14.0 + _pill_glyph_w(text)  # padding + border at 13pt
+    return w * 1.05 * scale + pill_icon_extra(text, s)
+
+
+# Grid pill fit (Pierre 2026-12-26, build-13 live test:
+# "pills too large gotta make them fit inside 1 square").
+# A stash / inventory pill must fit INSIDE its cell: total
+# drawn width (number + icon + padding) <= cell pitch -
+# a small margin. Font, icon and padding scale together
+# in steps and the largest fitting step wins. The floor
+# is an absolute drawn size — the ~8px font draw() already
+# clamps to — not a bare ratio, so 4K (draw scale clamped
+# to 1.0, pitch ~105px) stays full-size and 1080p never
+# goes microscopic: at the floor the pill draws at the
+# floor even if a freak string still estimates wide
+# (never clip text).
+_GRID_PILL_STEPS = (1.0, 0.9, 0.8, 0.7, 0.6)
+_GRID_PILL_BASE_PT = 11.0     # grid font at 1440p, as drawn
+_GRID_PILL_MIN_FONT_PX = 8.0  # legibility floor, drawn px
+_GRID_PITCH_1440 = 70.5       # stash/inventory cell pitch
+
+
+def grid_pill_width(text, s=1.0, step=1.0):
+    """Estimated drawn width (px) of a grid pill (11pt
+    base font) at capture scale s and size step, for the
+    number + icon rendering. Same estimator family as
+    printed_pill_width, scaled by font ratio and step.
     Pure — tested."""
     scale = min(1.0, max(0.6, s))
-    w = 14.0  # horizontal padding + border, at scale 1
-    for ch in text:
-        w += 10.5 if ch.isdigit() else _PILL_GLYPH_W.get(ch, 9.5)
-    return w * 1.05 * scale
+    ratio = (_GRID_PILL_BASE_PT / 13.0) * step
+    w = (14.0 + _pill_glyph_w(text)) * ratio
+    return w * 1.05 * scale \
+        + pill_icon_extra(text, s) * ratio
+
+
+def grid_pill_font_pt(text, cell_w, s=1.0):
+    """Size step for a grid pill that must fit inside a
+    cell cell_w px wide at capture scale s: the font size
+    (1440p points, carried on the label spec) of the
+    largest step whose estimated width fits the cap
+    (cell width - 2px margin per side at capture scale),
+    or None when the base 11pt already fits (the spec
+    then stays fontless and draw() uses its base font).
+    Steps stop at the ~8px drawn-font floor: when no
+    legal step fits, the largest legal step is returned
+    (or None when even the base font is the floor, e.g.
+    1080p) so the pill draws at the floor, never clipped.
+    Pure — tested."""
+    if not cell_w:
+        return None
+    scale = min(1.0, max(0.6, s))
+    cap = cell_w - 4.0 * scale
+    floor_pt = None
+    for step in _GRID_PILL_STEPS:
+        pt = _GRID_PILL_BASE_PT * step
+        if round(pt * scale) < _GRID_PILL_MIN_FONT_PX:
+            break
+        floor_pt = pt
+        if grid_pill_width(text, s, step) <= cap:
+            return None if step == 1.0 else pt
+    if floor_pt is None or floor_pt == _GRID_PILL_BASE_PT:
+        return None
+    return floor_pt
 
 
 def _printed_clear_of_text(specs, priced):
@@ -629,6 +846,18 @@ def label_specs(slot_results, rates, highlight_best=False):
             spec = (x + w - 2, y + h - 2, text, color)
             if s.get("source") == "name":
                 spec += (13,)  # printed rows: bigger, not tiny/clipped
+            else:
+                # Grid pill (stash / inventory cell): step
+                # the font down when the number + icon pill
+                # would spill past its own cell (Pierre
+                # 2026-12-26, "fit inside 1 square"). The
+                # capture scale follows from the cell pitch
+                # (70.5px at 1440p, scaled by capture
+                # height like everything else).
+                pt = grid_pill_font_pt(
+                    text, w, w / _GRID_PITCH_1440)
+                if pt is not None:
+                    spec += (pt,)
         specs.append(spec)
     return _printed_clear_of_text(specs, priced)
 
@@ -1378,21 +1607,119 @@ class LabelOverlay:
         self._windows = []
         self.pill_rects = []   # capture coords, for masking
         self._click_through_warned = False
+        self._pill_icon_imgs = {}   # (currency, size) -> PhotoImage
+
+    def _pill_icon(self, currency, size):
+        """Tk image of a currency orb at `size` px, or None.
+
+        Loaded once per (currency, size) from icons/ beside
+        the exe/script (APP_DIR — the same folder
+        stash_scan's template cache lives in; the frozen
+        build ships icons/ there and ensure_icons refreshes
+        it). WebP needs PIL (Tk cannot read it); the orb is
+        composited onto the pill's own background colour so
+        no transparency fringe shows on the colour-keyed
+        canvas. References are kept on self so Tk does not
+        garbage-collect the images. Best-effort: any failure
+        returns None and the pill draws text-only, as
+        before."""
+        cache = getattr(self, "_pill_icon_imgs", None)
+        if cache is None:
+            cache = self._pill_icon_imgs = {}
+        key = (currency, size)
+        if key in cache:
+            return cache[key]
+        img = None
+        try:
+            from PIL import Image, ImageTk
+            path = APP_DIR / "icons" / _PILL_CURRENCY_ICONS[currency]
+            with Image.open(path) as src:
+                orb = src.convert("RGBA").resize(
+                    (size, size), Image.LANCZOS)
+            flat = Image.new("RGBA", (size, size),
+                             (20, 16, 12, 255))
+            flat.alpha_composite(orb)
+            img = ImageTk.PhotoImage(flat)
+        except Exception as e:  # noqa: BLE001 - icon is decorative
+            print(f"[labels] pill icon {currency} "
+                  f"unavailable: {e!r}")
+        self._pill_icon_imgs[key] = img
+        return img
 
     def _pill(self, text, color, font, right_x, bottom_y,
               border_width=1, pad_x=4, fixed_height=None,
               center_x=None, center_y=None, left_x=None,
-              max_right=None):
+              max_right=None, segments=None):
         win = tk.Toplevel(self.root)
         win.withdraw()  # shown together at swap time (no flicker)
         win.overrideredirect(True)
         _safe_attr(win, "-topmost", True)
-        label = tk.Label(win, text=text, font=font, fg=color,
-                         bg="#14100c", padx=pad_x, pady=0,
-                         highlightthickness=border_width,
-                         highlightbackground="#c8a24a",
-                         highlightcolor="#c8a24a", borderwidth=0)
-        label.pack()
+        if segments is None:
+            segments = pill_render_segments(text)
+        if any(cur for _frag, cur in segments):
+            # Number + currency orb icon(s) (Pierre
+            # 2026-12-26): the border moves to a frame
+            # wrapping the drawn fragments in order —
+            # [pad][number][pad][icon][pad] — each amount
+            # followed by its orb, unit words never drawn.
+            # Icons are sized to the pill height - ~4 once
+            # the text height is measured, and packed
+            # after their fragment (pack's after option
+            # keeps dual totals in order). Window width is
+            # measured from the finished window below, so
+            # placement (right-edge / centre pinning) stays
+            # exact.
+            # Edge colour coded by denomination (Pierre
+            # 2026-12-26; pill_edge_color) — the frame
+            # carries the border for every denominated
+            # pill, totals included. Its WIDTH is coded
+            # by denomination too (pill_edge_width: ex 1,
+            # chaos 2, div 3), falling back to the
+            # caller's border_width for any text without
+            # a denomination.
+            edge = pill_edge_color(text) or "#c8a24a"
+            edge_width = pill_edge_width(text) or border_width
+            frame = tk.Frame(win, bg="#14100c", borderwidth=0,
+                             highlightthickness=edge_width,
+                             highlightbackground=edge,
+                             highlightcolor=edge)
+            frame.pack()
+            labels = []
+            last = len(segments) - 1
+            for i, (frag, cur) in enumerate(segments):
+                label = tk.Label(frame, text=frag, font=font,
+                                 fg=color, bg="#14100c", padx=0,
+                                 pady=0, highlightthickness=0,
+                                 borderwidth=0)
+                label.pack(
+                    side="left",
+                    padx=(pad_x if i == 0 else 0,
+                          pad_x if i == last and not cur
+                          else 0))
+                labels.append(label)
+            win.update_idletasks()
+            pill_h = fixed_height or \
+                labels[0].winfo_reqheight() + 2 * edge_width
+            icon_size = max(8, round(pill_h) - 4)
+            for i, ((_frag, cur), label) in enumerate(
+                    zip(segments, labels)):
+                if not cur:
+                    continue
+                img = self._pill_icon(cur, icon_size)
+                if img is not None:
+                    tk.Label(frame, image=img, bg="#14100c",
+                             borderwidth=0, highlightthickness=0
+                             ).pack(
+                                 side="left", after=label,
+                                 padx=(pad_x,
+                                       pad_x if i == last else 0))
+        else:
+            label = tk.Label(win, text=text, font=font, fg=color,
+                             bg="#14100c", padx=pad_x, pady=0,
+                             highlightthickness=border_width,
+                             highlightbackground="#c8a24a",
+                             highlightcolor="#c8a24a", borderwidth=0)
+            label.pack()
         win.update_idletasks()
         width = win.winfo_reqwidth()
         height = fixed_height or win.winfo_reqheight()
@@ -1455,7 +1782,8 @@ class LabelOverlay:
                         pad_x=max(2, round(4 * scale)),
                         left_x=x + ox,
                         max_right=(spec[6] + ox)
-                        if len(spec) > 6 else None))
+                        if len(spec) > 6 else None,
+                        segments=pill_render_segments(text)))
                 elif len(spec) > 5 and spec[5] == "panel-right":
                     # Printed panel column: the pill's RIGHT
                     # edge lands exactly on spec x (the panel
@@ -1464,11 +1792,13 @@ class LabelOverlay:
                     # 22:31, image-1edcad4b).
                     new_windows.append(self._pill(
                         text, color, sfont, x + ox - 4, y + oy,
-                        pad_x=max(2, round(4 * scale))))
+                        pad_x=max(2, round(4 * scale)),
+                        segments=pill_render_segments(text)))
                 else:
                     new_windows.append(self._pill(
                         text, color, sfont, x + ox, y + oy,
-                        pad_x=max(2, round(4 * scale))))
+                        pad_x=max(2, round(4 * scale)),
+                        segments=pill_render_segments(text)))
             for x, y, w, h in unrecognized_rects:
                 new_windows.append(self._pill(
                     "?", "#8a7f68", font,
@@ -1484,14 +1814,16 @@ class LabelOverlay:
                         ("DejaVu Sans", font_size, "bold"),
                         None, None, pad_x=max(3, round(8 * scale)),
                         fixed_height=round(box_h),
-                        center_x=x + ox, center_y=y + oy))
+                        center_x=x + ox, center_y=y + oy,
+                        segments=pill_render_segments(text)))
                 else:
                     # Unstyled total: (x, y) is the text bottom
                     # anchor, centred horizontally on x.
                     win = self._pill(text, "#ffd75e", total_font,
                                      None, None, border_width=2,
                                      pad_x=max(4, round(10 * scale)), center_x=x,
-                                     center_y=y)
+                                     center_y=y,
+                                     segments=pill_render_segments(text))
                     height = win.winfo_reqheight()
                     win.geometry(f"+{win.winfo_x()}+"
                                  f"{round(y + oy + 4 - height)}")

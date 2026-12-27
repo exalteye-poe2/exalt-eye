@@ -4818,8 +4818,8 @@ def reward_grid_cluster(slots):
     priced 4.91 div, won the best-pick star and drew far LEFT
     of the Favours grid (0.24-0.51w), outside the window.
     One window's matched slots form a single grid cluster
-    (origins within ~3.2 pitches, chained); a detached match
-    is its own cluster.
+    (edge gaps within ~3.2 pitches, chained); a detached
+    match is its own cluster.
 
     Conservative by design — this must never eat a real grid
     item: with <=2 slots, when no cluster reaches >=3, or
@@ -4834,6 +4834,23 @@ def reward_grid_cluster(slots):
     pitch = _slot_origin_pitch(slots)
     if not pitch:
         return slots
+    # True cell pitch (Pierre 2026-12-26): the median
+    # max-side is inflated by multi-cell footprints (145 on
+    # his 72-pitch Favours grid), which doubles the chaining
+    # reach below — a scenery 'Opportunity' 373px from the
+    # grid chained into the winning cluster and took the
+    # best-pick star outside the window. A low quartile of
+    # the slots' SMALL sides tracks the cell pitch whenever
+    # any one-cell-wide/tall item is present, and never
+    # exceeds the median estimate. Chaining is by edge gap,
+    # not origin distance, for the same reason as in
+    # reward_search_region: stacked multi-cell uniques sit
+    # >3 origin pitches apart but ~0 edge-to-edge.
+    small = sorted(min(s["rect"][2], s["rect"][3])
+                   for s in slots)
+    quartile = small[len(small) // 4]
+    if 0 < quartile < pitch:
+        pitch = quartile
     parent = list(range(len(slots)))
 
     def find(i):
@@ -4842,9 +4859,16 @@ def reward_grid_cluster(slots):
             i = parent[i]
         return i
 
+    def edge_gap(a, b):
+        ax, ay, aw, ah = a["rect"]
+        bx, by, bw, bh = b["rect"]
+        gx = max(bx - (ax + aw), ax - (bx + bw), 0)
+        gy = max(by - (ay + ah), ay - (by + bh), 0)
+        return max(gx, gy) / pitch
+
     for i, a in enumerate(slots):
         for j in range(i + 1, len(slots)):
-            if _slot_pitch_distance(a, slots[j], pitch) <= 3.2:
+            if edge_gap(a, slots[j]) <= 3.2:
                 ri, rj = find(i), find(j)
                 if ri != rj:
                     parent[ri] = rj
@@ -4965,6 +4989,249 @@ def reward_search_region(slots, cell_pitch):
     x1 = max(s["rect"][0] + s["rect"][2] for s in best) + cell_pitch
     y1 = max(s["rect"][1] + s["rect"][3] for s in best) + cell_pitch
     return (x0, y0, x1, y1)
+
+
+def reward_grid_region(matched, detected, cell_pitch):
+    """Search bound from the FULL detected grid of the
+    window the matched slots sit on: reward_search_region's
+    bound, expanded over the detected slots that chain onto
+    the matched cluster's rows and columns.
+
+    Why (Pierre's live log, 2026-12-25, v0.1.5): the
+    matched-only extent is a lottery on animated windows.
+    The fire behind his Favours window jitters template
+    scores per capture, so one press's first geometry read
+    only the top rows and the bound came out y 351-843 on a
+    grid reaching y ~1131 — the bottom rows were never
+    trialed by later geometries (a unique at y 846 sat 3px
+    past the bound), the press fell into the slow stash
+    fallback, and three presses of the same window priced
+    2 / 6 / 2. Slot DETECTION is not the lottery — the navy
+    components that make up the grid are read whole every
+    press (they are how the grid is found at all) — so the
+    extent comes from the detected slots, not from
+    whichever subset happened to match first.
+
+    The derivation point is unchanged (scan_reward_window's
+    first confident grid read — the reward route's own
+    confirmation that a window is there), and the expansion
+    is anchored on that read's winning cluster, so an
+    unconfirmed window never grows a bound. Expansion rule:
+    growth is strip-wise — a new row or column of cell-sized
+    detected slots joins the extent only when its cells,
+    edge-chaining to the extent within 0.75 pitches with
+    centres in the extent's range (grown by half a pitch)
+    on the other axis, cover at least half the extent's
+    span on that axis, iterated to a fixed point, so the
+    extent grows along the grid's own rows and columns.
+    Adjacent cells tile edge-to-edge
+    (gap ~0, twin-row snap jitter well under the chain
+    tolerance), while the header band's detections sit a
+    full pitch or more above the grid top and never chain
+    — and detached detections start no chain at all: the
+    Empty Roar header button's slots sit ~6 pitches right
+    of that grid, centred outside the seed on both axes, so
+    the bound still ends at the grid and the Opulence
+    chrome match still drops by the centre test (with
+    _drop_header_icons as the net for chrome directly
+    above the grid, as before).
+
+    Strip-wise growth and the density check at the end are
+    the 2026-12-26 hardening (Pierre's Bloodwood Favours
+    press): the original cell-by-cell chaining walked clear
+    across a dense scenery field — 267 detected slots of
+    fire/rock texture, bound x 38-2245 / y -29-1504 on a
+    ~x775-1640 / y345-1065 panel — because SOME cell always
+    sat within chaining distance of the growing edge, and a
+    fire-texture match then took the best-pick star outside
+    the window. A real grid's rows and columns are complete
+    (strip coverage ~1) and its extent is mostly filled
+    with detected cells; a scenery strip is a sparse run
+    (coverage well under half) and an escaped extent is
+    mostly empty lattice (~0.46 filled on that press). A
+    strip that fails the coverage bar, or a final extent
+    that fails the fill bar, leaves the matched-only bound
+    standing. The result is always a
+    superset of reward_search_region's bound, never a
+    subset: when nothing absorbs, it IS that bound. A row
+    detection never produced can still truncate the
+    extent — the matched extent is the floor, and pill
+    memory is the other net. Pure — unit tested."""
+    matched = list(matched or [])
+    base = reward_search_region(matched, cell_pitch)
+    if base is None:
+        return None
+    if not detected or not cell_pitch:
+        return base
+    # The winning matched cluster's bbox is the seed
+    # (clustering mirrors reward_search_region: edge gaps
+    # in units of the true pitch, biggest wins, ties by
+    # total value).
+    parent = list(range(len(matched)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def edge_gap(a, b):
+        ax, ay, aw, ah = a["rect"]
+        bx, by, bw, bh = b["rect"]
+        gx = max(bx - (ax + aw), ax - (bx + bw), 0)
+        gy = max(by - (ay + ah), ay - (by + bh), 0)
+        return max(gx, gy) / cell_pitch
+
+    for i, a in enumerate(matched):
+        for j in range(i + 1, len(matched)):
+            if edge_gap(a, matched[j]) <= 3.2:
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[ri] = rj
+    groups = {}
+    for i, s in enumerate(matched):
+        groups.setdefault(find(i), []).append(s)
+    win = max(groups.values(),
+              key=lambda cl: (len(cl),
+                              sum(s.get("total") or 0 for s in cl)))
+    x0 = min(s["rect"][0] for s in win)
+    y0 = min(s["rect"][1] for s in win)
+    x1 = max(s["rect"][0] + s["rect"][2] for s in win)
+    y1 = max(s["rect"][1] + s["rect"][3] for s in win)
+    # Cell-sized detected slots only: multi-cell detections
+    # are items' own footprints, not grid cells.
+    cells = [tuple(r) for r in detected
+             if r[2] <= 1.6 * cell_pitch
+             and r[3] <= 1.6 * cell_pitch]
+    half = 0.5 * cell_pitch
+    chain = 0.75 * cell_pitch
+
+    def _covered(spans, lo, hi):
+        """Fraction of [lo, hi] covered by the union of the
+        (a, b) spans, clipped to the range."""
+        if hi <= lo:
+            return 1.0
+        total = 0.0
+        start = end = None
+        for a, b in sorted(spans):
+            a, b = max(a, lo), min(b, hi)
+            if b <= a:
+                continue
+            if start is None:
+                start, end = a, b
+            elif a <= end:
+                end = max(end, b)
+            else:
+                total += end - start
+                start, end = a, b
+        if start is not None:
+            total += end - start
+        return total / (hi - lo)
+
+    def _strip(cands, gap_of, span_of, lo, hi):
+        """(coverage, cells) for one direction's strip, or
+        None: the candidates narrowed to the NEAREST row or
+        column (edge gaps — clamped at 0, since how deeply a
+        cell overlaps the extent is not a distance — within
+        half a pitch of the strip's minimum; an offset
+        scenery lattice can put a second row inside the
+        chain band, and absorbing both rows at once would
+        leapfrog the grid's own next row)."""
+        if not cands:
+            return None
+        gaps = [max(0.0, gap_of(r)) for r in cands]
+        g0 = min(gaps)
+        near = [r for r, g in zip(cands, gaps) if g <= g0 + half]
+        return _covered([span_of(r) for r in near], lo, hi), near
+
+    # Strip-wise growth (2026-12-26): each direction's
+    # candidate strip — cells extending the extent on that
+    # side, edge gap within the chain tolerance, centres in
+    # the extent's range on the other axis — is absorbed
+    # whole, and only when its cells cover at least half
+    # the extent's span on that axis. See the docstring:
+    # cell-by-cell chaining percolated across scenery.
+    # Strips are absorbed best-coverage first, ties toward
+    # the extent's SHORTER axis: the grid's own complete
+    # strips (coverage ~1) grow the extent — and with it
+    # the span the remaining strips are measured against —
+    # before a scenery run that only covers a narrow seed
+    # can pass the bar.
+    while True:
+        options = []
+        got = _strip(
+            [r for r in cells
+             if r[0] < x0 and x0 - (r[0] + r[2]) <= chain
+             and y0 - half <= r[1] + r[3] / 2 <= y1 + half],
+            lambda r: x0 - (r[0] + r[2]),
+            lambda r: (r[1], r[1] + r[3]), y0, y1)
+        if got:
+            options.append((got[0], y1 - y0, 0,
+                            min(r[0] for r in got[1])))
+        got = _strip(
+            [r for r in cells
+             if r[0] + r[2] > x1 and r[0] - x1 <= chain
+             and y0 - half <= r[1] + r[3] / 2 <= y1 + half],
+            lambda r: r[0] - x1,
+            lambda r: (r[1], r[1] + r[3]), y0, y1)
+        if got:
+            options.append((got[0], y1 - y0, 1,
+                            max(r[0] + r[2] for r in got[1])))
+        got = _strip(
+            [r for r in cells
+             if r[1] < y0 and y0 - (r[1] + r[3]) <= chain
+             and x0 - half <= r[0] + r[2] / 2 <= x1 + half],
+            lambda r: y0 - (r[1] + r[3]),
+            lambda r: (r[0], r[0] + r[2]), x0, x1)
+        if got:
+            options.append((got[0], x1 - x0, 2,
+                            min(r[1] for r in got[1])))
+        got = _strip(
+            [r for r in cells
+             if r[1] + r[3] > y1 and r[1] - y1 <= chain
+             and x0 - half <= r[0] + r[2] / 2 <= x1 + half],
+            lambda r: r[1] - y1,
+            lambda r: (r[0], r[0] + r[2]), x0, x1)
+        if got:
+            options.append((got[0], x1 - x0, 3,
+                            max(r[1] + r[3] for r in got[1])))
+        if not options:
+            break
+        _best = None
+        for _opt in options:
+            if _best is None or _opt[0] > _best[0] + 1e-9 \
+                    or (abs(_opt[0] - _best[0]) <= 1e-9
+                        and _opt[1] < _best[1]):
+                _best = _opt
+        _cov, _span, _axis, _value = _best
+        if _cov < 0.5:
+            break
+        if _axis == 0:
+            x0 = _value
+        elif _axis == 1:
+            x1 = _value
+        elif _axis == 2:
+            y0 = _value
+        else:
+            y1 = _value
+    # Density validation, the outer net: a real grid's
+    # extent is mostly filled with detected cells (the grid
+    # is read whole — the premise of deriving the extent
+    # from detection at all), while an extent that escaped
+    # into scenery is mostly empty lattice. Below the bar
+    # the expansion is not trusted and the matched-only
+    # bound stands.
+    lattice = ((x1 - x0) / cell_pitch) * ((y1 - y0) / cell_pitch)
+    if lattice > 0:
+        filled = sum(1 for rx, ry, rw, rh in cells
+                     if x0 <= rx + rw / 2 <= x1
+                     and y0 <= ry + rh / 2 <= y1)
+        if filled / lattice < 0.6:
+            return base
+    return (min(base[0], x0 - cell_pitch),
+            min(base[1], y0 - cell_pitch),
+            max(base[2], x1 + cell_pitch),
+            max(base[3], y1 + cell_pitch))
 
 
 def slot_in_search_bound(rect, bound, keep_rects=()):
@@ -5465,11 +5732,11 @@ def scan_reward_window(img, names, matrix, price_lookup,
                 occupied_rects.append(rect)
         if _bound is None and len(matched) >= 3:
             # First confident grid read: bound every later
-            # geometry to it (see reward_search_region). The
+            # geometry to it (see reward_grid_region). The
             # inventory panel's detected slots ride along as
             # keep-rects — the smart scan prices them beside
             # the reward window, so they are never bounded out.
-            _bound = reward_search_region(matched, _pitch)
+            _bound = reward_grid_region(matched, slots, _pitch)
             if _bound is not None:
                 _bound_keep = detect_inventory_slots(img)
                 print(f"[timing] reward search bound: "
@@ -5667,6 +5934,20 @@ def _inventory_origin_offset(img, x0, y0, pitch, scale):
     + 6 horizontal grid lines vs 7px either side. Only a
     confident peak (score > 20; Pierre's shots 32-35, synthetic
     no-line panel 11) moves the anchor, +-14px at 1440p max.
+
+    Each axis score is the mean of its strongest two-thirds of
+    line contrasts, NOT the plain mean over all lines: the
+    top/bottom edge lines are structurally weak (one-sided
+    neighbourhood), and a column whose cells are all empty
+    (near-black) or dark-art scores ~0 even on an open panel.
+    Pierre 2026-12-25: loot packed into the left columns, the
+    right four columns empty/dark idols — the plain mean over
+    all 12 vertical lines sat at/under the gate on every press
+    (deterministic inventory=False, only the misaligned generic
+    fallback priced 15 of ~35 items), while 8 of 12 vertical
+    and 4 of 6 horizontal lines were individually strong.
+    World scenery has NO strong lines anywhere (~4 total), so
+    the trimmed mean keeps the closed-panel guard intact.
     """
     try:
         np = _require_numpy()
@@ -5684,26 +5965,36 @@ def _inventory_origin_offset(img, x0, y0, pitch, scale):
                    max(0, gx - reach):gx + int(12 * pitch) + reach
                    ].mean(axis=1)
 
-        def prof(profile, count, off):
+        def contrasts(profile, count, off):
+            """Per-line peak-minus-sides contrast at offset off."""
             idx = [int(round(margin + i * pitch + off))
                    for i in range(count)]
             if idx[0] < 0 or idx[-1] >= len(profile):
                 return None
-            return float(profile[idx].mean())
+            on = profile[idx]
+            lo = [min(len(profile) - 1, max(0, j - side)) for j in idx]
+            hi = [min(len(profile) - 1, max(0, j + side))
+                  for j in idx]
+            return on - 0.5 * (profile[lo] + profile[hi])
+
+        def axis_score(values):
+            """Mean of the strongest two-thirds of line contrasts
+            (see docstring: dead columns / weak edge lines must
+            not veto an open panel; scenery stays near zero)."""
+            if values is None:
+                return None
+            keep = max(1, int(np.ceil(len(values) * 2 / 3)))
+            return float(np.sort(values)[-keep:].mean())
 
         best = (0.0, 0, 0)
         for dy in range(-reach, reach + 1):
-            ry = prof(row, 6, dy)
+            ry = axis_score(contrasts(row, 6, dy))
             if ry is None:
                 continue
-            ry -= 0.5 * (prof(row, 6, dy - side)
-                         + prof(row, 6, dy + side))
             for dx in range(-reach, reach + 1):
-                cx = prof(col, 12, dx)
+                cx = axis_score(contrasts(col, 12, dx))
                 if cx is None:
                     continue
-                cx -= 0.5 * (prof(col, 12, dx - side)
-                             + prof(col, 12, dx + side))
                 if cx + ry > best[0]:
                     best = (cx + ry, dx, dy)
         return best[1], best[2], best[0]
@@ -5751,7 +6042,17 @@ def detect_inventory_slots(img) -> list[tuple[int, int, int, int]]:
     # Pierre 1920x1080 real panel 19.5 vs 29-37 at 1440p, scenery
     # ~4 at 1440p). Fixed 20 rejected 1080p -> generic fallback
     # misaligned and missed Gemcutter's Prism (2026-12-21).
+    # The score is a trimmed mean over grid lines (strongest
+    # two-thirds per axis, see _inventory_origin_offset): a
+    # plain mean let empty/dark right-hand columns veto an open
+    # panel (Pierre 2026-12-25, deterministic inventory=False).
     if line_score <= 20.0 * scale:
+        if line_score > 10.0 * scale:
+            # Narrow miss: worth one log line so the next report
+            # carries the actual score instead of a silent [].
+            print(f"[stash] inventory anchor rejected: line_score "
+                  f"{line_score:.1f} <= gate {20.0 * scale:.1f} "
+                  f"(navy frac {frac:.2f})")
         return []  # inventory panel not open
     if dx or dy:
         print(f"[stash] inventory grid aligned offset ({dx},{dy})")
