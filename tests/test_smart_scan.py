@@ -287,10 +287,11 @@ def test_one_two_row_book_inside_panel():
     # the pills' shared RIGHT edge, based at text right
     # + 44 - 6 (2026-12-22 22:31), bigger font. Since
     # 2026-12-23 the column shifts right when the widest
-    # pill would cover the text — "★ 2.5 chaos" (~105px)
-    # would start at 646 < 713 — so the drawn column can
-    # sit past the border estimate; text wins (see
-    # _printed_clear_of_text).
+    # pill would cover the text — "★ 2.5 chaos" (~85px
+    # drawn since 2026-12-26's number + icon rendering;
+    # ~105px with the unit word) would start at 666 < 713
+    # — so the drawn column can sit past the border
+    # estimate; text wins (see _printed_clear_of_text).
     for names in [["Farrul's Rune of the Chase"],
                   ["Vorana's Saga", "Greater Exalted Orb"]]:
         rows=[{"name":n,"count":1,"unit_value":0.1,"total":0.1,
@@ -301,7 +302,7 @@ def test_one_two_row_book_inside_panel():
             {"chaos":24.6,"exalted":326},highlight_best=True)
         assert len(specs)==len(names)
         assert len({sp[0] for sp in specs})==1  # one column
-        assert all(sp[0]-105>=713 for sp in specs)  # clears text
+        assert all(sp[0]-85>=713 for sp in specs)  # clears text
         assert all(len(sp)>4 and sp[4]==13 for sp in specs)
 
 

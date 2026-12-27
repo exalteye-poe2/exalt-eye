@@ -566,7 +566,11 @@ def test_left_panel_raven_quest_text_and_missing_row():
     assert "Raven's Reflection" not in names,names
     assert len(got)==4,got
     centers=screen_scan.missing_printed_row_centers(got)
-    assert len(centers)==2 and abs(centers[0]-361)<8,centers
+    # Interior gap centres first (361 = the dropped Lesser row);
+    # since 2026-12-24 the list also extrapolates one pitch past
+    # each end (a dropped FIRST/LAST row has no gap to detect),
+    # still capped at 4.
+    assert abs(centers[0]-361)<8 and len(centers)<=4,centers
     # Band recovery with injected OCR reads the Lesser row.
     from PIL import Image
     img=Image.new("RGB",(3440,1440),(200,190,170))
