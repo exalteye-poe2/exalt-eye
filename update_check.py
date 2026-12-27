@@ -34,7 +34,7 @@ import urllib.request
 from pathlib import Path
 from typing import NamedTuple, Optional
 
-VERSION = "v0.1.5-alpha"
+VERSION = "v0.1.6-alpha"
 
 LATEST_URL = ("https://api.github.com/repos/exalteye-poe2/"
               "exalt-eye/releases/latest")

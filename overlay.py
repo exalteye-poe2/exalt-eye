@@ -595,17 +595,234 @@ _PILL_GLYPH_W = {"★": 17.0, " ": 5.5, ".": 5.5, "·": 5.5,
                  "i": 4.5, "v": 8.5, "<": 9.5, ">": 9.5}
 
 
+# Currency orb icons in price pills (Pierre 2026-12-26).
+# First form: orb at the left inside the pill, unit word
+# still drawn. Pierre, same day, on the build-13 live test:
+# "what if instead of typing the chaos on the right of the
+# pill we just put the icon? that would make it fit better
+# no?" — so the pill now renders the NUMBER ONLY plus the
+# orb of the currency it is denominated in, AFTER the
+# number: "1.98 div" draws as "1.98 [divine orb]", "11
+# chaos" as "11 [chaos orb]". The unit word is never drawn.
+# The internal spec text keeps its unit everywhere (pricing,
+# pill_currency parsing, logs, panel text) — only the RENDER
+# drops it. Dual totals keep one icon per amount ("Stash:
+# 12 chaos · 154 ex" draws "Stash: 12 [chaos] · 154 [ex]").
+# "?" and plain-label pills have no amount and draw
+# unchanged. The icon files are the poe.ninja set already
+# in icons/ (the template cache stash_scan maintains;
+# shipped beside the exe, refreshed at runtime).
+_PILL_CURRENCY_ICONS = {"div": "divine-orb.webp",
+                        "chaos": "chaos-orb.webp",
+                        "ex": "exalted-orb.webp"}
+# Extra width one amount's icon strip needs at capture
+# scale 1.0: one pad of gap after the number + the icon
+# edge (pill height ~18px at 13pt, icon = height - 4).
+# Overestimating is the safe direction (see
+# printed_pill_width).
+_PILL_ICON_EXTRA_W = 24.0
+
+
+def pill_currency(text):
+    """Currency unit a pill's text is denominated in
+    ("div" / "chaos" / "ex"), or None for "?" / plain
+    labels with no amount. The denomination is the first
+    "<amount> <unit>" pair: tokens are scanned for a unit
+    word whose previous token looks like an amount ("12",
+    "1.4", "<0.01"). Pure — tested."""
+    if not text:
+        return None
+    tokens = text.replace("·", " ").split()
+    for i in range(1, len(tokens)):
+        if tokens[i] in _PILL_CURRENCY_ICONS:
+            prev = tokens[i - 1]
+            if prev[0].isdigit() or prev.startswith("<"):
+                return tokens[i]
+    return None
+
+
+# Pill EDGE (border) colour, coded by denomination
+# (Pierre 2026-12-26): with the unit word gone, the border
+# is what tells currencies apart at a glance — exalted in
+# dark gold (deep bronze-gold), chaos in gold, divine in
+# white gold (pale silvery gold). "?" and plain-label
+# pills keep the standard border (#c8a24a): the helper
+# returns None for them and the draw falls back.
+_PILL_EDGE_COLORS = {"ex": "#8C6A1D",
+                     "chaos": "#D4AF37",
+                     "div": "#E9E2C8"}
+
+
+def pill_edge_color(text):
+    """Border colour for a pill's spec text, by its
+    denomination (pill_currency — a dual total takes its
+    headline, first, unit). None for "?" / plain labels,
+    whose border is unchanged. Pure — tested."""
+    cur = pill_currency(text)
+    return _PILL_EDGE_COLORS.get(cur) if cur else None
+
+
+# Pill EDGE WIDTH, also coded by denomination (Pierre
+# 2026-12-26, build 14 live test): the colours alone
+# were still hard to tell apart, so the border steps up
+# with the tier — exalted stays 1px, chaos gets 2px,
+# divine 3px. Widths are ABSOLUTE per denomination:
+# they do NOT scale down with the grid pill font step
+# (differentiation is the point); only the capture/tk
+# scaling that applies to everything applies on top.
+# Same None contract as the colour helper.
+_PILL_EDGE_WIDTHS = {"ex": 1,
+                     "chaos": 2,
+                     "div": 3}
+
+
+def pill_edge_width(text):
+    """Border width (px) for a pill's spec text, by its
+    denomination (pill_currency — a dual total takes its
+    headline, first, unit). None for "?" / plain labels,
+    whose border is unchanged. Pure — tested."""
+    cur = pill_currency(text)
+    return _PILL_EDGE_WIDTHS.get(cur) if cur else None
+
+
+def pill_render_segments(text):
+    """Split a pill's spec text into drawn fragments:
+    [(fragment, currency_or_None), ...]. Each "<amount>
+    <unit>" pair (same token rule as pill_currency)
+    contributes the text up to the amount — the unit word
+    is dropped, its orb icon is drawn right after the
+    fragment instead. Any other text (labels, the ★
+    prefix, " · " separators) rides along inside the
+    fragments. A text with no amount yields one plain
+    fragment. Joining the fragments gives the drawn text
+    (pill_render_text). Pure — tested."""
+    if not text:
+        return []
+    segments = []
+    start = 0            # char offset of current fragment
+    prev_end = None      # end offset of the previous token
+    prev_amount = False  # previous token looks like an amount
+    i, n = 0, len(text)
+    while i < n:
+        j = text.find(" ", i)
+        if j == -1:
+            j = n
+        token = text[i:j]
+        if token in _PILL_CURRENCY_ICONS and prev_amount:
+            segments.append((text[start:prev_end], token))
+            start = j
+            prev_amount = False
+        else:
+            prev_amount = bool(token) and (
+                token[0].isdigit() or token.startswith("<"))
+        prev_end = j
+        i = j + 1
+    tail = text[start:].rstrip()
+    if tail:
+        segments.append((tail, None))
+    return segments or [(text, None)]
+
+
+def pill_render_text(text):
+    """The text actually drawn for a pill: the spec text
+    with unit words dropped (the orb icons carry the
+    units). Pure — tested."""
+    return "".join(frag for frag, _cur
+                   in pill_render_segments(text))
+
+
+def pill_icon_extra(text, s=1.0):
+    """Extra pill width (px) for the currency orb icons +
+    gaps at capture scale s: one strip per amount in the
+    text (a dual total carries two); 0 when the pill has
+    no amount. Mirrors the draw (gap = one pad, icon edge
+    ~ pill height - 4). Pure — tested."""
+    count = sum(1 for _frag, cur in pill_render_segments(text)
+                if cur)
+    if not count:
+        return 0.0
+    return count * _PILL_ICON_EXTRA_W \
+        * min(1.0, max(0.6, s))
+
+
+def _pill_glyph_w(text):
+    """Glyph-estimate sum (px at 13pt) of a pill's DRAWN
+    text — unit words already dropped."""
+    return sum(10.5 if ch.isdigit()
+               else _PILL_GLYPH_W.get(ch, 9.5)
+               for ch in pill_render_text(text))
+
+
 def printed_pill_width(text, s=1.0):
     """Estimated drawn width (px, padding included) of a
-    printed-list pill at capture scale s. The draw scales
-    the pill font by capture height clamped to [0.6, 1.0]
-    (1440p = 1.0); the estimate scales the same way.
+    printed-list pill at capture scale s, for the number +
+    icon rendering. The draw scales the pill font by
+    capture height clamped to [0.6, 1.0] (1440p = 1.0);
+    the estimate scales the same way. Pure — tested."""
+    scale = min(1.0, max(0.6, s))
+    w = 14.0 + _pill_glyph_w(text)  # padding + border at 13pt
+    return w * 1.05 * scale + pill_icon_extra(text, s)
+
+
+# Grid pill fit (Pierre 2026-12-26, build-13 live test:
+# "pills too large gotta make them fit inside 1 square").
+# A stash / inventory pill must fit INSIDE its cell: total
+# drawn width (number + icon + padding) <= cell pitch -
+# a small margin. Font, icon and padding scale together
+# in steps and the largest fitting step wins. The floor
+# is an absolute drawn size — the ~8px font draw() already
+# clamps to — not a bare ratio, so 4K (draw scale clamped
+# to 1.0, pitch ~105px) stays full-size and 1080p never
+# goes microscopic: at the floor the pill draws at the
+# floor even if a freak string still estimates wide
+# (never clip text).
+_GRID_PILL_STEPS = (1.0, 0.9, 0.8, 0.7, 0.6)
+_GRID_PILL_BASE_PT = 11.0     # grid font at 1440p, as drawn
+_GRID_PILL_MIN_FONT_PX = 8.0  # legibility floor, drawn px
+_GRID_PITCH_1440 = 70.5       # stash/inventory cell pitch
+
+
+def grid_pill_width(text, s=1.0, step=1.0):
+    """Estimated drawn width (px) of a grid pill (11pt
+    base font) at capture scale s and size step, for the
+    number + icon rendering. Same estimator family as
+    printed_pill_width, scaled by font ratio and step.
     Pure — tested."""
     scale = min(1.0, max(0.6, s))
-    w = 14.0  # horizontal padding + border, at scale 1
-    for ch in text:
-        w += 10.5 if ch.isdigit() else _PILL_GLYPH_W.get(ch, 9.5)
-    return w * 1.05 * scale
+    ratio = (_GRID_PILL_BASE_PT / 13.0) * step
+    w = (14.0 + _pill_glyph_w(text)) * ratio
+    return w * 1.05 * scale \
+        + pill_icon_extra(text, s) * ratio
+
+
+def grid_pill_font_pt(text, cell_w, s=1.0):
+    """Size step for a grid pill that must fit inside a
+    cell cell_w px wide at capture scale s: the font size
+    (1440p points, carried on the label spec) of the
+    largest step whose estimated width fits the cap
+    (cell width - 2px margin per side at capture scale),
+    or None when the base 11pt already fits (the spec
+    then stays fontless and draw() uses its base font).
+    Steps stop at the ~8px drawn-font floor: when no
+    legal step fits, the largest legal step is returned
+    (or None when even the base font is the floor, e.g.
+    1080p) so the pill draws at the floor, never clipped.
+    Pure — tested."""
+    if not cell_w:
+        return None
+    scale = min(1.0, max(0.6, s))
+    cap = cell_w - 4.0 * scale
+    floor_pt = None
+    for step in _GRID_PILL_STEPS:
+        pt = _GRID_PILL_BASE_PT * step
+        if round(pt * scale) < _GRID_PILL_MIN_FONT_PX:
+            break
+        floor_pt = pt
+        if grid_pill_width(text, s, step) <= cap:
+            return None if step == 1.0 else pt
+    if floor_pt is None or floor_pt == _GRID_PILL_BASE_PT:
+        return None
+    return floor_pt
 
 
 def _printed_clear_of_text(specs, priced):
@@ -717,6 +934,18 @@ def label_specs(slot_results, rates, highlight_best=False):
             spec = (x + w - 2, y + h - 2, text, color)
             if s.get("source") == "name":
                 spec += (13,)  # printed rows: bigger, not tiny/clipped
+            else:
+                # Grid pill (stash / inventory cell): step
+                # the font down when the number + icon pill
+                # would spill past its own cell (Pierre
+                # 2026-12-26, "fit inside 1 square"). The
+                # capture scale follows from the cell pitch
+                # (70.5px at 1440p, scaled by capture
+                # height like everything else).
+                pt = grid_pill_font_pt(
+                    text, w, w / _GRID_PITCH_1440)
+                if pt is not None:
+                    spec += (pt,)
         specs.append(spec)
     return _printed_clear_of_text(specs, priced)
 
@@ -1466,6 +1695,44 @@ class LabelOverlay:
         self.pill_rects = []   # capture coords, for masking
         self._gen = 0
         self._geom = None
+        self._pill_icon_imgs = {}   # (currency, size) -> PhotoImage
+
+    def _pill_icon(self, currency, size):
+        """Tk image of a currency orb at `size` px, or None.
+
+        Loaded once per (currency, size) from icons/ beside
+        the exe/script (APP_DIR — the same folder
+        stash_scan's template cache lives in; the frozen
+        build ships icons/ there and ensure_icons refreshes
+        it). WebP needs PIL (Tk cannot read it); the orb is
+        composited onto the pill's own background colour so
+        no transparency fringe shows on the colour-keyed
+        canvas. References are kept on self so Tk does not
+        garbage-collect the images. Best-effort: any failure
+        returns None and the pill draws text-only, as
+        before."""
+        cache = getattr(self, "_pill_icon_imgs", None)
+        if cache is None:
+            cache = self._pill_icon_imgs = {}
+        key = (currency, size)
+        if key in cache:
+            return cache[key]
+        img = None
+        try:
+            from PIL import Image, ImageTk
+            path = APP_DIR / "icons" / _PILL_CURRENCY_ICONS[currency]
+            with Image.open(path) as src:
+                orb = src.convert("RGBA").resize(
+                    (size, size), Image.LANCZOS)
+            flat = Image.new("RGBA", (size, size),
+                             (20, 16, 12, 255))
+            flat.alpha_composite(orb)
+            img = ImageTk.PhotoImage(flat)
+        except Exception as e:  # noqa: BLE001 - icon is decorative
+            print(f"[labels] pill icon {currency} "
+                  f"unavailable: {e!r}")
+        self._pill_icon_imgs[key] = img
+        return img
 
     def _ensure_window(self):
         if self.win is not None:
@@ -1578,38 +1845,93 @@ class LabelOverlay:
                 left = len(spec) > 5 and spec[5] == "left"
                 panel_right = len(spec) > 5 \
                     and spec[5] == "panel-right"
-                tid = c.create_text(x, y, text=text, font=sfont,
-                                    anchor="sw" if left else "se",
-                                    fill=color, tags=(tag,))
-                bbox = c.bbox(tid)
-                if bbox:
-                    pad = max(2, round(4 * scale))
-                    if left:
-                        pr = (x - pad, bbox[1] - 1, bbox[2] + pad,
-                              bbox[3] + 1)
-                    elif panel_right:
-                        # Printed panel column: the pill's RIGHT
-                        # edge lands exactly on spec x (the
-                        # panel border - inset). label_pill_rect
-                        # pins the right edge to spec_x + pad, so
-                        # pass x - pad (Pierre 2026-12-22 22:31).
-                        pr = label_pill_rect(bbox, x - pad, pad=pad)
+                pad = max(2, round(4 * scale))
+                # The pill renders the number + currency orb
+                # icon(s), never the unit word (Pierre
+                # 2026-12-26): the spec text is split into
+                # fragments (pill_render_segments), each
+                # amount followed by its orb — [pad][number]
+                # [pad][icon][pad]. Fragments are created at
+                # the spec anchor, measured, then moved into
+                # a left-to-right strip whose pinned edge
+                # matches the old single-text pill exactly:
+                # "se" -> strip right at spec x; "left" ->
+                # strip left at spec x; "panel-right" -> the
+                # pill's right edge lands on spec x (strip
+                # right at x - pad, as label_pill_rect pinned
+                # it via x - pad, Pierre 2026-12-22 22:31).
+                segments = pill_render_segments(text)
+                frag_ids, frag_geo = [], []
+                text_h = 0
+                for frag, _cur in segments:
+                    tid = c.create_text(x, y, text=frag,
+                                        font=sfont, anchor="sw",
+                                        fill=color, tags=(tag,))
+                    bbox = c.bbox(tid)
+                    frag_ids.append(tid)
+                    if bbox:
+                        frag_geo.append((bbox[0],
+                                         bbox[2] - bbox[0]))
+                        text_h = max(text_h, bbox[3] - bbox[1])
                     else:
-                        pr = label_pill_rect(bbox, x, pad=pad)
-                    dx = clamp_pill_left(pr[0], pr[2] - pr[0],
-                                         ow) - pr[0]
-                    if left and len(spec) > 6:
-                        # Optional spec right bound: shift left
-                        # until the pill ends at or before it.
-                        dx -= pill_bound_shift(pr[2] + dx, spec[6])
-                    if dx:
-                        c.move(tid, dx, 0)
-                        pr = (pr[0] + dx, pr[1], pr[2] + dx, pr[3])
-                    pill = c.create_rectangle(
-                        *pr, fill="#14100c", outline="#c8a24a",
-                        width=1, tags=(tag,))
+                        frag_geo.append((x, 0))
+                if not text_h:
+                    for tid in frag_ids:
+                        c.delete(tid)
+                    continue
+                has_icon = any(cur for _f, cur in segments)
+                icon_size = max(8, text_h + 2 - 4) \
+                    if has_icon else 0
+                strip = sum(w for _l, w in frag_geo) + sum(
+                    icon_size + pad for _f, cur in segments if cur)
+                if panel_right:
+                    strip_right = x - pad
+                elif left:
+                    strip_right = x + strip
+                else:
+                    strip_right = x
+                strip_left = strip_right - strip
+                pr = (strip_left - pad, y - text_h - 1,
+                      strip_right + pad, y + 1)
+                dx = clamp_pill_left(pr[0], pr[2] - pr[0],
+                                     ow) - pr[0]
+                if left and len(spec) > 6:
+                    # Optional spec right bound: shift left
+                    # until the pill ends at or before it.
+                    dx -= pill_bound_shift(pr[2] + dx, spec[6])
+                if dx:
+                    pr = (pr[0] + dx, pr[1], pr[2] + dx, pr[3])
+                cursor = strip_left + dx
+                icons = []   # (currency, centre x) to draw
+                for (frag, cur), tid, (fl, fw) in zip(
+                        segments, frag_ids, frag_geo):
+                    if cursor != fl:
+                        c.move(tid, cursor - fl, 0)
+                    cursor += fw
+                    if cur:
+                        icons.append((cur, cursor + pad
+                                      + icon_size / 2))
+                        cursor += icon_size + pad
+                pill = c.create_rectangle(
+                    *pr, fill="#14100c",
+                    outline=pill_edge_color(text) or "#c8a24a",
+                    width=pill_edge_width(text) or 1, tags=(tag,))
+                for tid in frag_ids:
                     c.tag_lower(pill, tid)
-                    rects.append(pr)
+                rects.append(pr)
+                for cur, cx in icons:
+                    img = self._pill_icon(cur, icon_size)
+                    if img is not None:
+                        try:
+                            iid = c.create_image(
+                                cx, (pr[1] + pr[3]) / 2,
+                                image=img, tags=(tag,))
+                            c.tag_lower(iid, frag_ids[0])
+                        except Exception as e:  # noqa: BLE001
+                            # Decorative: never let an icon
+                            # failure take down the labels.
+                            print(f"[labels] pill icon "
+                                  f"draw failed: {e!r}")
             for x, y, w, h in unrecognized_rects:
                 c.create_text(x + w - 4, y + h - 2, text="?",
                               font=font, anchor="se", fill="#8a7f68",
@@ -1626,44 +1948,137 @@ class LabelOverlay:
             for spec in totals:
                 x, y, text = spec[:3]
                 style = spec[3] if len(spec) > 3 else None
+                # Totals render like the pills: number +
+                # currency orb icon(s), unit words dropped
+                # (pill_render_segments); the label prefix
+                # ("Stash: ") stays as text. Fragments are
+                # created at the anchor, measured, then moved
+                # into a strip centred on x.
+                segments = pill_render_segments(text)
+                has_icon = any(cur for _f, cur in segments)
+                igap = max(2, round(4 * scale))
                 if style:
                     font_size, box_h = style
-                    tid = c.create_text(
-                        x, y, text=text, anchor="center",
-                        font=("Segoe UI", font_size, "bold"),
-                        fill="#ffd75e", tags=(tag,))
-                    bbox = c.bbox(tid)
-                    if bbox:
-                        x0, _y0, x1, _y1 = bbox
-                        pr = (x0 - round(8 * scale), y - box_h / 2,
-                              x1 + round(8 * scale), y + box_h / 2)
-                        dx = clamp_pill_left(pr[0], pr[2] - pr[0],
-                                             ow) - pr[0]
-                        if dx:
-                            c.move(tid, dx, 0)
-                            pr = (pr[0] + dx, pr[1],
-                                  pr[2] + dx, pr[3])
-                        pill = c.create_rectangle(
-                            *pr, fill="#14100c", outline="#c8a24a",
-                            width=1, tags=(tag,))
-                        c.tag_lower(pill, tid)
-                        rects.append(pr)
-                    continue
-                tid = c.create_text(x, y, text=text, font=total_font,
-                                    anchor="s", fill="#ffd75e",
-                                    tags=(tag,))
-                bbox = c.bbox(tid)
-                if bbox:
-                    x0, y0, x1, y1 = bbox
-                    pr = (x0 - round(10 * scale),
-                          y0 - round(4 * scale),
-                          x1 + round(10 * scale),
-                          y1 + round(4 * scale))
+                    frag_ids, frag_geo = [], []
+                    for frag, _cur in segments:
+                        tid = c.create_text(
+                            x, y, text=frag, anchor="center",
+                            font=("Segoe UI", font_size, "bold"),
+                            fill="#ffd75e", tags=(tag,))
+                        bbox = c.bbox(tid)
+                        frag_ids.append(tid)
+                        frag_geo.append(
+                            (bbox[0], bbox[2] - bbox[0])
+                            if bbox else (x, 0))
+                    if not any(w for _l, w in frag_geo):
+                        for tid in frag_ids:
+                            c.delete(tid)
+                        continue
+                    pad_x = round(8 * scale)
+                    # Icon edge ~ box height - 4.
+                    icon_size = max(8, round(box_h) - 4) \
+                        if has_icon else 0
+                    strip = sum(w for _l, w in frag_geo) + sum(
+                        icon_size + igap for _f, cur in segments
+                        if cur)
+                    strip_left = x - strip / 2
+                    pr = (strip_left - pad_x, y - box_h / 2,
+                          strip_left + strip + pad_x,
+                          y + box_h / 2)
+                    dx = clamp_pill_left(pr[0], pr[2] - pr[0],
+                                         ow) - pr[0]
+                    if dx:
+                        pr = (pr[0] + dx, pr[1],
+                              pr[2] + dx, pr[3])
+                    cursor = strip_left + dx
+                    icons = []
+                    for (frag, cur), tid, (fl, fw) in zip(
+                            segments, frag_ids, frag_geo):
+                        if cursor != fl:
+                            c.move(tid, cursor - fl, 0)
+                        cursor += fw
+                        if cur:
+                            icons.append((cur, cursor + igap
+                                          + icon_size / 2))
+                            cursor += icon_size + igap
                     pill = c.create_rectangle(
-                        *pr, fill="#14100c", outline="#c8a24a",
-                        width=2, tags=(tag,))
-                    c.tag_lower(pill, tid)
+                        *pr, fill="#14100c",
+                        outline=pill_edge_color(text) or "#c8a24a",
+                        width=pill_edge_width(text) or 1,
+                        tags=(tag,))
+                    for tid in frag_ids:
+                        c.tag_lower(pill, tid)
                     rects.append(pr)
+                    for cur, cx in icons:
+                        img = self._pill_icon(cur, icon_size)
+                        if img is not None:
+                            try:
+                                iid = c.create_image(
+                                    cx, y, image=img, tags=(tag,))
+                                c.tag_lower(iid, frag_ids[0])
+                            except Exception as e:  # noqa: BLE001
+                                print(f"[labels] pill icon "
+                                      f"draw failed: {e!r}")
+                    continue
+                frag_ids, frag_geo = [], []
+                text_h = 0
+                for frag, _cur in segments:
+                    tid = c.create_text(x, y, text=frag,
+                                        font=total_font,
+                                        anchor="s", fill="#ffd75e",
+                                        tags=(tag,))
+                    bbox = c.bbox(tid)
+                    frag_ids.append(tid)
+                    if bbox:
+                        frag_geo.append((bbox[0],
+                                         bbox[2] - bbox[0]))
+                        text_h = max(text_h, bbox[3] - bbox[1])
+                    else:
+                        frag_geo.append((x, 0))
+                if not text_h:
+                    for tid in frag_ids:
+                        c.delete(tid)
+                    continue
+                pad_x = round(10 * scale)
+                pad_y = round(4 * scale)
+                # Icon edge ~ pill height - 4.
+                icon_size = max(8, text_h + 2 * pad_y - 4) \
+                    if has_icon else 0
+                strip = sum(w for _l, w in frag_geo) + sum(
+                    icon_size + igap for _f, cur in segments
+                    if cur)
+                strip_left = x - strip / 2
+                pr = (strip_left - pad_x, y - text_h - pad_y,
+                      strip_left + strip + pad_x, y + pad_y)
+                cursor = strip_left
+                icons = []
+                for (frag, cur), tid, (fl, fw) in zip(
+                        segments, frag_ids, frag_geo):
+                    if cursor != fl:
+                        c.move(tid, cursor - fl, 0)
+                    cursor += fw
+                    if cur:
+                        icons.append((cur, cursor + igap
+                                      + icon_size / 2))
+                        cursor += icon_size + igap
+                pill = c.create_rectangle(
+                    *pr, fill="#14100c",
+                    outline=pill_edge_color(text) or "#c8a24a",
+                    width=pill_edge_width(text) or 2, tags=(tag,))
+                for tid in frag_ids:
+                    c.tag_lower(pill, tid)
+                rects.append(pr)
+                for cur, cx in icons:
+                    img = self._pill_icon(cur, icon_size)
+                    if img is not None:
+                        try:
+                            iid = c.create_image(
+                                cx, (pr[1] + pr[3]) / 2,
+                                image=img, tags=(tag,))
+                            c.tag_lower(iid, frag_ids[0])
+                        except Exception as e:  # noqa: BLE001
+                            print(f"[labels] pill icon "
+                                  f"draw failed: {e!r}")
             # Swap: new pills already drawn above old ones; now
             # remove every older generation in one call.
             for item in c.find_all():
